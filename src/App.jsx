@@ -1,0 +1,1162 @@
+import { useEffect, useMemo, useState } from 'react'
+import { supabase } from './supabaseClient'
+import './App.css'
+
+const menuItems = [
+  { name: 'Dashboard', icon: '▦' },
+  { name: 'Data Barang', icon: '▤' },
+  { name: 'Transaksi Stok', icon: '⇄' },
+  { name: 'Riwayat Transaksi', icon: '▧' },
+  { name: 'Laporan', icon: '▥' },
+]
+
+const formatNumber = (value) =>
+  Number(value || 0).toLocaleString('id-ID')
+
+const formatDate = (value) => {
+  if (!value) return '-'
+  return new Date(value).toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  })
+}
+
+function App() {
+  const [activePage, setActivePage] = useState('Dashboard')
+  const [products, setProducts] = useState([])
+  const [transactions, setTransactions] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+
+  const [search, setSearch] = useState('')
+  const [selectedProduct, setSelectedProduct] = useState(null)
+  const [modalType, setModalType] = useState('')
+  const [formProduct, setFormProduct] = useState({
+    item_code: '',
+    name: '',
+    unit: '',
+    minimum_stock: '',
+  })
+
+  const [transactionType, setTransactionType] = useState('incoming')
+  const [transactionDate, setTransactionDate] = useState(
+    new Date().toISOString().slice(0, 10)
+  )
+  const [transactionProduct, setTransactionProduct] = useState('')
+  const [transactionQuantity, setTransactionQuantity] = useState('')
+  const [transactionNotes, setTransactionNotes] = useState('')
+
+  async function fetchProducts() {
+    const { data, error } = await supabase
+      .from('products')
+      .select('id, item_code, name, unit, current_stock, minimum_stock, is_active')
+      .order('item_code', { ascending: true })
+
+    if (error) throw error
+    setProducts(data || [])
+  }
+
+  async function fetchTransactions() {
+    const { data, error } = await supabase
+      .from('stock_transactions')
+      .select(`
+        id,
+        transaction_code,
+        transaction_date,
+        transaction_type,
+        status,
+        notes,
+        stock_transaction_items (
+          id,
+          quantity,
+          products (
+            item_code,
+            name,
+            unit
+          )
+        )
+      `)
+      .order('transaction_date', { ascending: false })
+
+    if (error) throw error
+    setTransactions(data || [])
+  }
+
+  async function refreshData() {
+    setLoading(true)
+    setError('')
+
+    try {
+      await Promise.all([fetchProducts(), fetchTransactions()])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    refreshData()
+  }, [])
+
+  const activeProducts = products.filter(
+    (product) => product.is_active !== false
+  )
+
+  const totalProducts = activeProducts.length
+
+  const totalStock = activeProducts.reduce(
+    (total, product) => total + Number(product.current_stock || 0),
+    0
+  )
+
+  const emptyStock = activeProducts.filter(
+    (product) => Number(product.current_stock || 0) <= 0
+  ).length
+
+  const lowStock = activeProducts.filter((product) => {
+    if (product.minimum_stock == null) return false
+    return (
+      Number(product.current_stock || 0) > 0 &&
+      Number(product.current_stock) <= Number(product.minimum_stock)
+    )
+  }).length
+
+  const filteredProducts = useMemo(() => {
+    const keyword = search.toLowerCase().trim()
+
+    return products.filter((product) =>
+      `${product.item_code} ${product.name}`.toLowerCase().includes(keyword)
+    )
+  }, [products, search])
+
+  function changePage(page) {
+    setActivePage(page)
+    setError('')
+    setSuccess('')
+    closeModal()
+  }
+
+  function openAddModal() {
+    setFormProduct({
+      item_code: '',
+      name: '',
+      unit: '',
+      minimum_stock: '',
+    })
+    setSelectedProduct(null)
+    setModalType('add')
+    setError('')
+    setSuccess('')
+  }
+
+  function openDetailModal(product) {
+    setSelectedProduct(product)
+    setModalType('detail')
+    setError('')
+  }
+
+  function openEditModal(product) {
+    setSelectedProduct(product)
+    setFormProduct({
+      item_code: product.item_code || '',
+      name: product.name || '',
+      unit: product.unit || '',
+      minimum_stock: product.minimum_stock ?? '',
+    })
+    setModalType('edit')
+    setError('')
+  }
+
+  function closeModal() {
+    setModalType('')
+    setSelectedProduct(null)
+  }
+
+  function updateProductForm(event) {
+    const { name, value } = event.target
+    setFormProduct((previous) => ({
+      ...previous,
+      [name]: value,
+    }))
+  }
+
+  // TAMBAH DAN EDIT BARANG DENGAN VALIDASI KODE UNIK
+  async function handleSaveProduct(event) {
+    event.preventDefault()
+    setError('')
+    setSuccess('')
+
+    const itemCode = formProduct.item_code.trim().toUpperCase()
+    const name = formProduct.name.trim()
+    const unit = formProduct.unit.trim()
+
+    if (!itemCode || !name || !unit) {
+      setError('Kode, nama, dan satuan barang wajib diisi.')
+      return
+    }
+
+    // Mengecek kode barang yang sudah digunakan.
+    // Tidak membandingkan data barang itu sendiri ketika sedang edit.
+    const duplicateCode = products.some((product) => {
+      const existingCode = String(product.item_code || '')
+        .trim()
+        .toUpperCase()
+
+      const sameCode = existingCode === itemCode
+      const isDifferentProduct =
+        modalType === 'add' || product.id !== selectedProduct?.id
+
+      return sameCode && isDifferentProduct
+    })
+
+    if (duplicateCode) {
+      setError(
+        `Kode barang ${itemCode} sudah digunakan. Silakan gunakan kode lain.`
+      )
+      return
+    }
+
+    if (
+      formProduct.minimum_stock !== '' &&
+      (!Number.isFinite(Number(formProduct.minimum_stock)) ||
+        Number(formProduct.minimum_stock) < 0)
+    ) {
+      setError('Stok minimum harus berupa angka nol atau lebih.')
+      return
+    }
+
+    setSaving(true)
+
+    try {
+      const productData = {
+        item_code: itemCode,
+        name,
+        unit,
+        minimum_stock:
+          formProduct.minimum_stock === ''
+            ? null
+            : Number(formProduct.minimum_stock),
+      }
+
+      if (modalType === 'add') {
+        const { error } = await supabase
+          .from('products')
+          .insert({
+            ...productData,
+            current_stock: 0,
+            is_active: true,
+          })
+
+        if (error) throw error
+
+        setSuccess('Barang baru berhasil ditambahkan.')
+      } else if (modalType === 'edit' && selectedProduct) {
+        const { error } = await supabase
+          .from('products')
+          .update(productData)
+          .eq('id', selectedProduct.id)
+
+        if (error) throw error
+
+        setSuccess('Data barang berhasil diperbarui.')
+      }
+
+      closeModal()
+      await fetchProducts()
+    } catch (err) {
+      if (err.code === '23505') {
+        setError(
+          `Kode barang ${itemCode} sudah terdaftar. Silakan gunakan kode lain.`
+        )
+      } else {
+        setError(err.message)
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // NONAKTIFKAN ATAU AKTIFKAN KEMBALI BARANG
+  async function handleToggleProductActive() {
+    if (!selectedProduct || saving) return
+
+    const isCurrentlyActive = selectedProduct.is_active !== false
+    const currentStock = Number(selectedProduct.current_stock || 0)
+
+    if (isCurrentlyActive && currentStock > 0) {
+      setError(
+        'Barang belum bisa dinonaktifkan karena stok masih tersedia. Keluarkan atau selesaikan stok melalui Transaksi Stok terlebih dahulu.'
+      )
+      return
+    }
+
+    const action = isCurrentlyActive
+      ? 'menonaktifkan'
+      : 'mengaktifkan kembali'
+
+    const confirmed = window.confirm(
+      `Apakah kamu yakin ingin ${action} barang "${selectedProduct.name}" (${selectedProduct.item_code})?`
+    )
+
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .update({ is_active: !isCurrentlyActive })
+        .eq('id', selectedProduct.id)
+        .select('id, is_active')
+        .single()
+
+      if (error) throw error
+
+      if (!data) {
+        throw new Error(
+          'Perubahan status barang tidak berhasil dikonfirmasi.'
+        )
+      }
+
+      closeModal()
+
+      setSuccess(
+        isCurrentlyActive
+          ? 'Barang berhasil dinonaktifkan. Riwayat transaksi tetap tersimpan.'
+          : 'Barang berhasil diaktifkan kembali.'
+      )
+
+      await fetchProducts()
+    } catch (err) {
+      setError(`Gagal mengubah status barang: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // MEMBUAT TRANSAKSI STOK
+  async function handleCreateTransaction(event) {
+    event.preventDefault()
+    setError('')
+    setSuccess('')
+
+    const quantity = Number(transactionQuantity)
+    const product = products.find(
+      (item) => String(item.id) === String(transactionProduct)
+    )
+
+    if (!product) {
+      setError('Silakan pilih barang terlebih dahulu.')
+      return
+    }
+
+    if (product.is_active === false) {
+      setError('Barang tersebut sudah tidak aktif.')
+      return
+    }
+
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      setError('Jumlah transaksi harus lebih dari 0.')
+      return
+    }
+
+    if (
+      transactionType === 'outgoing' &&
+      quantity > Number(product.current_stock || 0)
+    ) {
+      setError(
+        `Stok ${product.name} tidak mencukupi. Stok saat ini: ${formatNumber(product.current_stock)}.`
+      )
+      return
+    }
+
+    setSaving(true)
+
+    try {
+      const transactionCode = `TRX-${Date.now()}`
+
+      const { data: transaction, error: transactionError } =
+        await supabase
+          .from('stock_transactions')
+          .insert({
+            transaction_code: transactionCode,
+            transaction_date: transactionDate,
+            transaction_type: transactionType,
+            status: 'draft',
+            notes: transactionNotes || null,
+          })
+          .select()
+          .single()
+
+      if (transactionError) throw transactionError
+
+      const { error: itemError } = await supabase
+        .from('stock_transaction_items')
+        .insert({
+          transaction_id: transaction.id,
+          product_id: product.id,
+          quantity,
+        })
+
+      if (itemError) throw itemError
+
+      const { error: postingError } = await supabase
+        .from('stock_transactions')
+        .update({ status: 'posted' })
+        .eq('id', transaction.id)
+
+      if (postingError) throw postingError
+
+      setSuccess(
+        `Transaksi ${transactionCode} berhasil disimpan dan stok telah diperbarui.`
+      )
+
+      setTransactionProduct('')
+      setTransactionQuantity('')
+      setTransactionNotes('')
+
+      await Promise.all([fetchProducts(), fetchTransactions()])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function renderStatus(product) {
+    if (product.is_active === false) {
+      return <span className="status-badge low">Tidak Aktif</span>
+    }
+
+    const stock = Number(product.current_stock || 0)
+    const minimum = product.minimum_stock
+
+    if (stock <= 0) {
+      return <span className="status-badge empty">Habis</span>
+    }
+
+    if (minimum != null && stock <= Number(minimum)) {
+      return <span className="status-badge low">Menipis</span>
+    }
+
+    return <span className="status-badge available">Tersedia</span>
+  }
+
+  // TABEL DATA BARANG
+  function renderProductTable(data) {
+    if (loading) {
+      return <p className="loading-text">Sedang mengambil data barang...</p>
+    }
+
+    if (!data.length) {
+      return <p className="loading-text">Tidak ada data barang ditemukan.</p>
+    }
+
+    return (
+      <div className="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>No.</th>
+              <th>Kode Barang</th>
+              <th>Nama Barang</th>
+              <th>Satuan</th>
+              <th>Stok Saat Ini</th>
+              <th>Stok Minimum</th>
+              <th>Status</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {data.map((product, index) => (
+              <tr key={product.id}>
+                <td>{index + 1}</td>
+                <td className="item-code">{product.item_code}</td>
+                <td>{product.name}</td>
+                <td>{product.unit || '-'}</td>
+                <td className="stock-number">
+                  {formatNumber(product.current_stock)}
+                </td>
+                <td>
+                  {product.minimum_stock == null
+                    ? '-'
+                    : formatNumber(product.minimum_stock)}
+                </td>
+                <td>{renderStatus(product)}</td>
+                <td>
+                  <button
+                    type="button"
+                    className="refresh-button"
+                    onClick={() => openDetailModal(product)}
+                  >
+                    Lihat
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  // DASHBOARD
+  function renderDashboard() {
+    return (
+      <>
+        <section className="welcome">
+          <div>
+            <h2>Selamat datang di APG StockTrack</h2>
+            <p>Pantau persediaan dan aktivitas stok barang dengan mudah.</p>
+          </div>
+          <div className="welcome-icon">📦</div>
+        </section>
+
+        <section className="stats-grid">
+          <div className="stat-card">
+            <div className="stat-icon purple">▦</div>
+            <div>
+              <p>Total Jenis Barang</p>
+              <h2>{loading ? '...' : totalProducts}</h2>
+              <span>Barang aktif</span>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-icon blue">▣</div>
+            <div>
+              <p>Total Stok</p>
+              <h2>{loading ? '...' : formatNumber(totalStock)}</h2>
+              <span>Akumulasi stok barang aktif</span>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-icon red">!</div>
+            <div>
+              <p>Stok Habis</p>
+              <h2>{loading ? '...' : emptyStock}</h2>
+              <span>Barang dengan stok nol atau kurang</span>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-icon orange">⚠</div>
+            <div>
+              <p>Stok Menipis</p>
+              <h2>{loading ? '...' : lowStock}</h2>
+              <span>Berdasarkan batas minimum</span>
+            </div>
+          </div>
+        </section>
+
+        <section className="table-section">
+          <div className="section-heading">
+            <div>
+              <h2>Daftar Barang</h2>
+              <p>Data persediaan barang dari database APG.</p>
+            </div>
+            <button
+              className="refresh-button"
+              onClick={() => changePage('Data Barang')}
+            >
+              Lihat Semua Barang →
+            </button>
+          </div>
+
+          {renderProductTable(activeProducts.slice(0, 10))}
+        </section>
+      </>
+    )
+  }
+
+  // HALAMAN DATA BARANG
+  function renderProductPage() {
+    return (
+      <section className="table-section">
+        <div className="section-heading product-heading">
+          <div>
+            <h2>Data Barang</h2>
+            <p>Daftar seluruh barang yang terdaftar di database APG.</p>
+          </div>
+
+          <button
+            type="button"
+            className="primary-button"
+            onClick={openAddModal}
+          >
+            + Tambah Barang
+          </button>
+        </div>
+
+        <div className="product-toolbar">
+          <input
+            className="search-input"
+            type="text"
+            placeholder="Cari kode atau nama barang..."
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <span className="data-count">
+            {filteredProducts.length} barang
+          </span>
+        </div>
+
+        {renderProductTable(filteredProducts)}
+      </section>
+    )
+  }
+
+  // HALAMAN TRANSAKSI STOK
+  function renderTransactionPage() {
+    return (
+      <section className="table-section">
+        <div className="section-heading">
+          <div>
+            <h2>Transaksi Stok</h2>
+            <p>Catat barang masuk, barang keluar, dan retur barang.</p>
+          </div>
+        </div>
+
+        <form className="transaction-form" onSubmit={handleCreateTransaction}>
+          <label>
+            Jenis Transaksi
+            <select
+              value={transactionType}
+              onChange={(event) => setTransactionType(event.target.value)}
+            >
+              <option value="incoming">Barang Masuk</option>
+              <option value="outgoing">Barang Keluar</option>
+              <option value="return">Retur</option>
+            </select>
+          </label>
+
+          <label>
+            Tanggal Transaksi
+            <input
+              type="date"
+              value={transactionDate}
+              onChange={(event) => setTransactionDate(event.target.value)}
+              required
+            />
+          </label>
+
+          <label>
+            Pilih Barang
+            <select
+              value={transactionProduct}
+              onChange={(event) => setTransactionProduct(event.target.value)}
+              required
+            >
+              <option value="">-- Pilih barang --</option>
+              {activeProducts.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.item_code} - {product.name} (Stok: {formatNumber(product.current_stock)})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Jumlah
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              placeholder="Masukkan jumlah"
+              value={transactionQuantity}
+              onChange={(event) => setTransactionQuantity(event.target.value)}
+              required
+            />
+          </label>
+
+          <label>
+            Catatan
+            <textarea
+              rows="3"
+              placeholder="Catatan transaksi (opsional)"
+              value={transactionNotes}
+              onChange={(event) => setTransactionNotes(event.target.value)}
+            />
+          </label>
+
+          <button className="primary-button" type="submit" disabled={saving}>
+            {saving ? 'Menyimpan...' : 'Simpan Transaksi'}
+          </button>
+        </form>
+
+        <p className="loading-text">
+          Transaksi yang berhasil disimpan akan langsung memperbarui stok barang.
+        </p>
+      </section>
+    )
+  }
+
+  // HALAMAN RIWAYAT TRANSAKSI
+  function renderHistoryPage() {
+    const typeNames = {
+      incoming: 'Barang Masuk',
+      outgoing: 'Barang Keluar',
+      return: 'Retur',
+    }
+
+    return (
+      <section className="table-section">
+        <div className="section-heading">
+          <div>
+            <h2>Riwayat Transaksi</h2>
+            <p>Daftar aktivitas transaksi stok barang.</p>
+          </div>
+          <span className="data-count">{transactions.length} transaksi</span>
+        </div>
+
+        {loading ? (
+          <p className="loading-text">Memuat riwayat transaksi...</p>
+        ) : transactions.length === 0 ? (
+          <p className="loading-text">Belum ada transaksi.</p>
+        ) : (
+          <div className="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kode Transaksi</th>
+                  <th>Tanggal</th>
+                  <th>Jenis</th>
+                  <th>Barang</th>
+                  <th>Jumlah</th>
+                  <th>Status</th>
+                  <th>Catatan</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {transactions.map((transaction) => {
+                  const items = transaction.stock_transaction_items || []
+
+                  return (
+                    <tr key={transaction.id}>
+                      <td className="item-code">
+                        {transaction.transaction_code}
+                      </td>
+                      <td>{formatDate(transaction.transaction_date)}</td>
+                      <td>
+                        {typeNames[transaction.transaction_type] ||
+                          transaction.transaction_type}
+                      </td>
+                      <td>
+                        {items.map((item) => (
+                          <div key={item.id}>
+                            {item.products?.item_code || '-'} - {item.products?.name || 'Barang'}
+                          </div>
+                        ))}
+                      </td>
+                      <td>
+                        {items.map((item) => (
+                          <div key={item.id}>
+                            {formatNumber(item.quantity)}
+                          </div>
+                        ))}
+                      </td>
+                      <td>
+                        <span
+                          className={`status-badge ${
+                            transaction.status === 'posted'
+                              ? 'available'
+                              : transaction.status === 'cancelled'
+                                ? 'empty'
+                                : 'low'
+                          }`}
+                        >
+                          {transaction.status}
+                        </span>
+                      </td>
+                      <td>{transaction.notes || '-'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  // HALAMAN LAPORAN
+  function renderReportPage() {
+    const incomingCount = transactions.filter(
+      (item) =>
+        item.transaction_type === 'incoming' && item.status === 'posted'
+    ).length
+
+    const outgoingCount = transactions.filter(
+      (item) =>
+        item.transaction_type === 'outgoing' && item.status === 'posted'
+    ).length
+
+    const returnCount = transactions.filter(
+      (item) =>
+        item.transaction_type === 'return' && item.status === 'posted'
+    ).length
+
+    return (
+      <section className="table-section">
+        <div className="section-heading">
+          <div>
+            <h2>Laporan Stok</h2>
+            <p>Ringkasan kondisi persediaan dan aktivitas transaksi.</p>
+          </div>
+          <button className="refresh-button" onClick={() => window.print()}>
+            Cetak Laporan
+          </button>
+        </div>
+
+        <section className="stats-grid">
+          <div className="stat-card">
+            <div className="stat-icon purple">▦</div>
+            <div>
+              <p>Total Jenis Barang Aktif</p>
+              <h2>{totalProducts}</h2>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-icon blue">▣</div>
+            <div>
+              <p>Total Stok</p>
+              <h2>{formatNumber(totalStock)}</h2>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-icon red">↓</div>
+            <div>
+              <p>Barang Keluar</p>
+              <h2>{outgoingCount}</h2>
+              <span>Transaksi diposting</span>
+            </div>
+          </div>
+        </section>
+
+        <div className="report-summary">
+          <h3>Ringkasan Transaksi</h3>
+          <p>Barang masuk: <strong>{incomingCount}</strong> transaksi</p>
+          <p>Barang keluar: <strong>{outgoingCount}</strong> transaksi</p>
+          <p>Retur: <strong>{returnCount}</strong> transaksi</p>
+          <p>Total transaksi: <strong>{transactions.length}</strong></p>
+        </div>
+
+        <div className="section-heading">
+          <h2>Rekap Persediaan Barang</h2>
+        </div>
+        {renderProductTable(products)}
+      </section>
+    )
+  }
+
+  // POPUP DETAIL, TAMBAH, DAN EDIT BARANG
+  function renderModal() {
+    if (!modalType) return null
+
+    return (
+      <div
+        className="modal-overlay"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !saving) closeModal()
+        }}
+      >
+        <div className="product-modal">
+          <div className="modal-header">
+            <div>
+              <h2>
+                {modalType === 'add'
+                  ? 'Tambah Barang'
+                  : modalType === 'edit'
+                    ? 'Edit Barang'
+                    : 'Detail Barang'}
+              </h2>
+              <p>
+                {modalType === 'add'
+                  ? 'Masukkan informasi barang baru.'
+                  : modalType === 'edit'
+                    ? 'Perbarui informasi barang.'
+                    : 'Informasi lengkap barang yang dipilih.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              className="modal-close"
+              onClick={closeModal}
+              aria-label="Tutup popup"
+              disabled={saving}
+            >
+              ×
+            </button>
+          </div>
+
+          {/* PERBAIKAN: PESAN ERROR DITAMPILKAN DI DALAM POPUP DETAIL */}
+          {modalType === 'detail' && error && (
+            <div className="error-message" role="alert">
+              {error}
+            </div>
+          )}
+
+          {modalType === 'detail' && selectedProduct && (
+            <>
+              <div className="modal-status">
+                {renderStatus(selectedProduct)}
+              </div>
+
+              <h3 className="detail-product-name">
+                {selectedProduct.name}
+              </h3>
+              <p className="detail-product-code">
+                {selectedProduct.item_code}
+              </p>
+
+              <div className="detail-stock-grid">
+                <div className="detail-stock-card">
+                  <span>Stok Saat Ini</span>
+                  <strong>
+                    {formatNumber(selectedProduct.current_stock)}
+                  </strong>
+                </div>
+
+                <div className="detail-stock-card">
+                  <span>Stok Minimum</span>
+                  <strong>
+                    {selectedProduct.minimum_stock == null
+                      ? '-'
+                      : formatNumber(selectedProduct.minimum_stock)}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="detail-info">
+                <div>
+                  <span>Satuan</span>
+                  <strong>{selectedProduct.unit || '-'}</strong>
+                </div>
+
+                <div>
+                  <span>Status Barang</span>
+                  <strong>
+                    {selectedProduct.is_active === false
+                      ? 'Tidak Aktif'
+                      : 'Aktif'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => openEditModal(selectedProduct)}
+                  disabled={
+                    saving || selectedProduct.is_active === false
+                  }
+                >
+                  Edit Barang
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleToggleProductActive}
+                  disabled={saving}
+                >
+                  {saving
+                    ? 'Memproses...'
+                    : selectedProduct.is_active === false
+                      ? 'Aktifkan Kembali'
+                      : 'Nonaktifkan Barang'}
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={closeModal}
+                  disabled={saving}
+                >
+                  Tutup
+                </button>
+              </div>
+            </>
+          )}
+
+          {(modalType === 'add' || modalType === 'edit') && (
+            <form className="product-form" onSubmit={handleSaveProduct}>
+              <label>
+                Kode Barang
+                <input
+                  type="text"
+                  name="item_code"
+                  value={formProduct.item_code}
+                  onChange={updateProductForm}
+                  placeholder="Contoh: BRG-062"
+                  required
+                />
+              </label>
+
+              <label>
+                Nama Barang
+                <input
+                  type="text"
+                  name="name"
+                  value={formProduct.name}
+                  onChange={updateProductForm}
+                  placeholder="Masukkan nama barang"
+                  required
+                />
+              </label>
+
+              <label>
+                Satuan
+                <input
+                  type="text"
+                  name="unit"
+                  value={formProduct.unit}
+                  onChange={updateProductForm}
+                  placeholder="Contoh: pcs, unit, box"
+                  required
+                />
+              </label>
+
+              <label>
+                Stok Minimum
+                <input
+                  type="number"
+                  name="minimum_stock"
+                  min="0"
+                  step="0.01"
+                  value={formProduct.minimum_stock}
+                  onChange={updateProductForm}
+                  placeholder="Masukkan stok minimum"
+                />
+              </label>
+
+              {modalType === 'add' && (
+                <p className="form-note">
+                  Barang baru akan memiliki stok awal 0. Catat penambahan stok
+                  melalui menu Transaksi Stok.
+                </p>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={saving}
+                >
+                  {saving
+                    ? 'Menyimpan...'
+                    : modalType === 'add'
+                      ? 'Simpan Barang'
+                      : 'Simpan Perubahan'}
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={closeModal}
+                  disabled={saving}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const pageRenderers = {
+    Dashboard: renderDashboard,
+    'Data Barang': renderProductPage,
+    'Transaksi Stok': renderTransactionPage,
+    'Riwayat Transaksi': renderHistoryPage,
+    Laporan: renderReportPage,
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-icon">A</div>
+          <div>
+            <h2>APG StockTrack</h2>
+            <span>Inventory Management</span>
+          </div>
+        </div>
+
+        <nav className="navigation">
+          <p className="nav-label">MENU UTAMA</p>
+
+          {menuItems.map((item) => (
+            <button
+              key={item.name}
+              type="button"
+              className={`nav-item ${
+                activePage === item.name ? 'active' : ''
+              }`}
+              onClick={() => changePage(item.name)}
+            >
+              <span className="nav-icon">{item.icon}</span>
+              <span>{item.name}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <span className="status-dot"></span>
+          Supabase terhubung
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar">
+          <div>
+            <p className="breadcrumb">Menu / {activePage}</p>
+            <h1>{activePage}</h1>
+          </div>
+
+          <button className="refresh-button" onClick={refreshData}>
+            ↻ Refresh Data
+          </button>
+        </header>
+
+        {error && modalType !== 'detail' && (
+          <div className="error-message" role="alert">
+            {error}
+          </div>
+        )}
+
+        {success && (
+          <div className="success-message" role="status">
+            {success}
+          </div>
+        )}
+
+        {pageRenderers[activePage]()}
+
+        <footer className="page-footer">
+          APG StockTrack © 2026 — Sistem Monitoring Stok Barang
+        </footer>
+      </main>
+
+      {renderModal()}
+    </div>
+  )
+}
+
+export default App
