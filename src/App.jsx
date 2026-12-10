@@ -24,6 +24,14 @@ const formatDate = (value) => {
 
 function App() {
   const [activePage, setActivePage] = useState('Dashboard')
+  const [session, setSession] = useState(null)
+  const [profile, setProfile] = useState(null)
+  const [authInitializing, setAuthInitializing] = useState(true)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [authSaving, setAuthSaving] = useState(false)
+  const [loginEmail, setLoginEmail] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
+  const [authError, setAuthError] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
   const [loading, setLoading] = useState(true)
@@ -33,6 +41,7 @@ function App() {
 
   const [search, setSearch] = useState('')
   const [selectedProduct, setSelectedProduct] = useState(null)
+  const [selectedHistoryTransaction, setSelectedHistoryTransaction] = useState(null)
   const [modalType, setModalType] = useState('')
   const [formProduct, setFormProduct] = useState({
     item_code: '',
@@ -98,9 +107,144 @@ function App() {
     }
   }
 
+  // Memulihkan sesi login dan memantau perubahan autentikasi.
   useEffect(() => {
-    refreshData()
+    let mounted = true
+
+    supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (!mounted) return
+      if (sessionError) setAuthError(sessionError.message)
+      setSession(data?.session || null)
+      setAuthInitializing(false)
+    }).catch((err) => {
+      if (!mounted) return
+      setAuthError(err.message)
+      setAuthInitializing(false)
+    })
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (_event, nextSession) => {
+        setSession(nextSession)
+        setAuthError('')
+      }
+    )
+
+    return () => {
+      mounted = false
+      authListener?.subscription?.unsubscribe()
+    }
   }, [])
+
+  // Profil menentukan hak akses; data aplikasi baru dimuat setelah profil valid.
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadAuthenticatedProfile() {
+      if (!session?.user) {
+        setProfile(null)
+        setProfileLoading(false)
+        setProducts([])
+        setTransactions([])
+        setLoading(false)
+        setProfileLoading(false)
+        return
+      }
+
+      setLoading(true)
+      setProfileLoading(true)
+      setAuthError('')
+
+      const { data, error: profileError } = await supabase
+        .from('profiles')
+        .select('user_id, full_name, role')
+        .eq('user_id', session.user.id)
+        .maybeSingle()
+
+      if (cancelled) return
+
+      if (profileError) {
+        setProfile(null)
+        setAuthError(`Gagal membaca profil akun: ${profileError.message}`)
+        setLoading(false)
+        setProfileLoading(false)
+        return
+      }
+
+      if (!data || !['admin', 'staff', 'viewer'].includes(data.role)) {
+        setProfile(null)
+        setAuthError(
+          'Akun berhasil login, tetapi profil atau role belum terdaftar. Hubungi administrator APG StockTrack.'
+        )
+        setProducts([])
+        setTransactions([])
+        setLoading(false)
+        setProfileLoading(false)
+        return
+      }
+
+      setProfile(data)
+      try {
+        await Promise.all([fetchProducts(), fetchTransactions()])
+      } catch (err) {
+        if (!cancelled) setError(err.message)
+      } finally {
+        if (!cancelled) {
+          setLoading(false)
+          setProfileLoading(false)
+        }
+      }
+    }
+
+    loadAuthenticatedProfile()
+    return () => {
+      cancelled = true
+    }
+  }, [session?.user?.id])
+
+  const user = session?.user || null
+  const role = profile?.role || ''
+  const isAdmin = role === 'admin'
+  const canCreateTransactions = role === 'admin' || role === 'staff'
+
+  const visibleMenuItems = menuItems.filter((item) => {
+    if (item.name === 'Transaksi Stok') return canCreateTransactions
+    return true
+  })
+
+  useEffect(() => {
+    if (!canCreateTransactions && activePage === 'Transaksi Stok') {
+      setActivePage('Dashboard')
+    }
+  }, [canCreateTransactions, activePage])
+
+  async function handleLogin(event) {
+    event.preventDefault()
+    setAuthSaving(true)
+    setAuthError('')
+
+    const { error: loginError } = await supabase.auth.signInWithPassword({
+      email: loginEmail.trim(),
+      password: loginPassword,
+    })
+
+    if (loginError) setAuthError(loginError.message)
+    else setLoginPassword('')
+
+    setAuthSaving(false)
+  }
+
+  async function handleLogout() {
+    setAuthError('')
+    const { error: logoutError } = await supabase.auth.signOut()
+    if (logoutError) setAuthError(`Gagal keluar: ${logoutError.message}`)
+    else {
+      setProfile(null)
+      setProducts([])
+      setTransactions([])
+      setActivePage('Dashboard')
+      setLoginPassword('')
+    }
+  }
 
   const activeProducts = products.filter(
     (product) => product.is_active !== false
@@ -340,6 +484,58 @@ function App() {
     }
   }
 
+  function openTransactionDetail(transaction) {
+    setSelectedHistoryTransaction(transaction)
+    setError('')
+  }
+
+  function closeTransactionDetail() {
+    setSelectedHistoryTransaction(null)
+  }
+
+  async function handleCancelTransaction(transaction) {
+    if (!isAdmin || !transaction || transaction.status !== 'posted' || saving) {
+      return
+    }
+
+    const confirmed = window.confirm(
+      `Batalkan transaksi ${transaction.transaction_code}? Stok barang pada transaksi ini akan dikembalikan otomatis.`
+    )
+
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      const { data, error: cancelError } = await supabase
+        .from('stock_transactions')
+        .update({ status: 'cancelled' })
+        .eq('id', transaction.id)
+        .eq('status', 'posted')
+        .select('id, status')
+        .maybeSingle()
+
+      if (cancelError) throw cancelError
+      if (!data) {
+        throw new Error(
+          'Transaksi tidak berubah. Pastikan transaksi masih berstatus posted dan akun memiliki izin Admin.'
+        )
+      }
+
+      setSuccess(
+        `Transaksi ${transaction.transaction_code} berhasil dibatalkan. Stok telah disesuaikan otomatis.`
+      )
+      closeTransactionDetail()
+      await Promise.all([fetchProducts(), fetchTransactions()])
+    } catch (err) {
+      setError(`Gagal membatalkan transaksi: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   // MEMBUAT TRANSAKSI STOK
   async function handleCreateTransaction(event) {
     event.preventDefault()
@@ -385,6 +581,7 @@ function App() {
         await supabase
           .from('stock_transactions')
           .insert({
+            user_id: user.id,
             transaction_code: transactionCode,
             transaction_date: transactionDate,
             transaction_type: transactionType,
@@ -587,13 +784,15 @@ function App() {
             <p>Daftar seluruh barang yang terdaftar di database APG.</p>
           </div>
 
-          <button
-            type="button"
-            className="primary-button"
-            onClick={openAddModal}
-          >
-            + Tambah Barang
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="primary-button"
+              onClick={openAddModal}
+            >
+              + Tambah Barang
+            </button>
+          )}
         </div>
 
         <div className="product-toolbar">
@@ -733,6 +932,7 @@ function App() {
                   <th>Jumlah</th>
                   <th>Status</th>
                   <th>Catatan</th>
+                  <th>Aksi</th>
                 </tr>
               </thead>
 
@@ -778,6 +978,27 @@ function App() {
                         </span>
                       </td>
                       <td>{transaction.notes || '-'}</td>
+                      <td>
+                        <div className="history-actions">
+                          <button
+                            type="button"
+                            className="secondary-button history-action-button"
+                            onClick={() => openTransactionDetail(transaction)}
+                          >
+                            Detail
+                          </button>
+                          {isAdmin && transaction.status === 'posted' && (
+                            <button
+                              type="button"
+                              className="danger-button history-action-button"
+                              onClick={() => handleCancelTransaction(transaction)}
+                              disabled={saving}
+                            >
+                              Batalkan
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   )
                 })}
@@ -957,29 +1178,33 @@ function App() {
               </div>
 
               <div className="modal-actions">
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => openEditModal(selectedProduct)}
-                  disabled={
-                    saving || selectedProduct.is_active === false
-                  }
-                >
-                  Edit Barang
-                </button>
+                {isAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      onClick={() => openEditModal(selectedProduct)}
+                      disabled={
+                        saving || selectedProduct.is_active === false
+                      }
+                    >
+                      Edit Barang
+                    </button>
 
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={handleToggleProductActive}
-                  disabled={saving}
-                >
-                  {saving
-                    ? 'Memproses...'
-                    : selectedProduct.is_active === false
-                      ? 'Aktifkan Kembali'
-                      : 'Nonaktifkan Barang'}
-                </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={handleToggleProductActive}
+                      disabled={saving}
+                    >
+                      {saving
+                        ? 'Memproses...'
+                        : selectedProduct.is_active === false
+                          ? 'Aktifkan Kembali'
+                          : 'Nonaktifkan Barang'}
+                    </button>
+                  </>
+                )}
 
                 <button
                   type="button"
@@ -993,7 +1218,7 @@ function App() {
             </>
           )}
 
-          {(modalType === 'add' || modalType === 'edit') && (
+          {isAdmin && (modalType === 'add' || modalType === 'edit') && (
             <form className="product-form" onSubmit={handleSaveProduct}>
               <label>
                 Kode Barang
@@ -1088,6 +1313,97 @@ function App() {
     Laporan: renderReportPage,
   }
 
+  if (authInitializing) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card">
+          <div className="auth-brand-icon">A</div>
+          <h1>APG StockTrack</h1>
+          <p>Memeriksa sesi akun...</p>
+          <div className="auth-loading">Mohon tunggu sebentar</div>
+        </div>
+      </div>
+    )
+  }
+
+  if (session && profileLoading) {
+    return (
+      <div className="auth-screen">
+        <div className="auth-card">
+          <div className="auth-brand-icon">A</div>
+          <h1>APG StockTrack</h1>
+          <p>Memuat profil dan hak akses akun...</p>
+          <div className="auth-loading">Mohon tunggu sebentar</div>
+        </div>
+      </div>
+    )
+  }
+
+  if (!session || !profile) {
+    return (
+      <div className="auth-screen">
+        <form className="auth-card" onSubmit={handleLogin}>
+          <div className="auth-brand-icon">A</div>
+          <p className="auth-eyebrow">INVENTORY MANAGEMENT</p>
+          <h1>APG StockTrack</h1>
+          <p className="auth-description">
+            Masuk menggunakan akun yang telah didaftarkan oleh administrator.
+          </p>
+
+          {authError && (
+            <div className="error-message auth-error" role="alert">
+              {authError}
+            </div>
+          )}
+
+          {session ? (
+            <button
+              className="auth-submit"
+              type="button"
+              onClick={handleLogout}
+              disabled={authSaving}
+            >
+              Keluar dari akun ini
+            </button>
+          ) : (
+          <>
+          <label className="auth-field">
+            Email
+            <input
+              type="email"
+              value={loginEmail}
+              onChange={(event) => setLoginEmail(event.target.value)}
+              placeholder="nama@email.com"
+              autoComplete="username"
+              required
+            />
+          </label>
+
+          <label className="auth-field">
+            Password
+            <input
+              type="password"
+              value={loginPassword}
+              onChange={(event) => setLoginPassword(event.target.value)}
+              placeholder="Masukkan password"
+              autoComplete="current-password"
+              required
+            />
+          </label>
+
+          <button className="auth-submit" type="submit" disabled={authSaving}>
+            {authSaving ? 'Memproses...' : 'Masuk'}
+          </button>
+          <p className="auth-footnote">
+            Jika belum memiliki akses, hubungi administrator APG StockTrack.
+          </p>
+          </>
+          )}
+        </form>
+      </div>
+    )
+  }
+
   return (
     <div className="app">
       <aside className="sidebar">
@@ -1102,7 +1418,7 @@ function App() {
         <nav className="navigation">
           <p className="nav-label">MENU UTAMA</p>
 
-          {menuItems.map((item) => (
+          {visibleMenuItems.map((item) => (
             <button
               key={item.name}
               type="button"
@@ -1117,9 +1433,26 @@ function App() {
           ))}
         </nav>
 
+        <div className="sidebar-account">
+          <div className="sidebar-account-name">
+            {profile?.full_name || user?.email || 'Pengguna'}
+          </div>
+          <div className="sidebar-account-role">
+            {role === 'admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Viewer'}
+          </div>
+          <button
+            type="button"
+            className="logout-button"
+            onClick={handleLogout}
+            disabled={authSaving}
+          >
+            Keluar
+          </button>
+        </div>
+
         <div className="sidebar-footer">
           <span className="status-dot"></span>
-          Supabase terhubung
+          Sesi Supabase aktif
         </div>
       </aside>
 
@@ -1155,6 +1488,108 @@ function App() {
       </main>
 
       {renderModal()}
+
+      {selectedHistoryTransaction && (
+        <div
+          className="modal-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeTransactionDetail()
+          }}
+        >
+          <section
+            className="product-modal transaction-detail-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="transaction-detail-title"
+          >
+            <div className="modal-header">
+              <div>
+                <h2 id="transaction-detail-title">Detail Transaksi</h2>
+                <p>{selectedHistoryTransaction.transaction_code}</p>
+              </div>
+              <button
+                type="button"
+                className="modal-close"
+                onClick={closeTransactionDetail}
+                aria-label="Tutup detail transaksi"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="detail-info transaction-detail-info">
+              <div>
+                <span>Tanggal</span>
+                <strong>{formatDate(selectedHistoryTransaction.transaction_date)}</strong>
+              </div>
+              <div>
+                <span>Jenis transaksi</span>
+                <strong>
+                  {{
+                    incoming: 'Barang Masuk',
+                    outgoing: 'Barang Keluar',
+                    return: 'Retur',
+                  }[selectedHistoryTransaction.transaction_type] || selectedHistoryTransaction.transaction_type}
+                </strong>
+              </div>
+              <div>
+                <span>Status</span>
+                <strong>{selectedHistoryTransaction.status}</strong>
+              </div>
+              <div>
+                <span>Catatan</span>
+                <strong>{selectedHistoryTransaction.notes || '-'}</strong>
+              </div>
+            </div>
+
+            <h3 className="transaction-items-heading">Barang dalam transaksi</h3>
+            <div className="table-wrapper transaction-detail-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Kode</th>
+                    <th>Nama Barang</th>
+                    <th>Jumlah</th>
+                    <th>Satuan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(selectedHistoryTransaction.stock_transaction_items || []).map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.products?.item_code || '-'}</td>
+                      <td>{item.products?.name || 'Barang'}</td>
+                      <td>{formatNumber(item.quantity)}</td>
+                      <td>{item.products?.unit || '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="modal-actions">
+              {isAdmin && selectedHistoryTransaction.status === 'posted' && (
+                <button
+                  type="button"
+                  className="danger-button"
+                  onClick={() => handleCancelTransaction(selectedHistoryTransaction)}
+                  disabled={saving}
+                >
+                  {saving ? 'Memproses...' : 'Batalkan Transaksi'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={closeTransactionDetail}
+                disabled={saving}
+              >
+                Tutup
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

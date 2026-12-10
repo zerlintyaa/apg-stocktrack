@@ -27,3 +27,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+.postman/resources.yaml
+postman/collections/Supabase API/.resources/definition.yaml
+postman/environments/Supabase API.environment.yaml
+postman/globals/workspace.globals.yaml
