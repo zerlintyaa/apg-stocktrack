@@ -710,7 +710,7 @@ function App() {
       <>
         <section className="welcome">
           <div>
-            <h2>Selamat datang di APG StockTrack test sarah cantik</h2>
+            <h2>Selamat datang di APG StockTrack</h2>
             <p>Pantau persediaan dan aktivitas stok barang dengan mudah.</p>
           </div>
           <div className="welcome-icon">📦</div>
