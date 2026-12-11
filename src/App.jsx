@@ -34,8 +34,6 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
-  const [eventTypeFilter, setEventTypeFilter] = useState('all')
-  const [expandedEventId, setExpandedEventId] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -53,13 +51,11 @@ function App() {
   })
 
   const [transactionType, setTransactionType] = useState('incoming')
-  const [transactionEventName, setTransactionEventName] = useState('')
   const [transactionDate, setTransactionDate] = useState(
     new Date().toISOString().slice(0, 10)
   )
-  const [transactionItems, setTransactionItems] = useState([
-    { productId: '', quantity: '' },
-  ])
+  const [transactionProduct, setTransactionProduct] = useState('')
+  const [transactionQuantity, setTransactionQuantity] = useState('')
   const [transactionNotes, setTransactionNotes] = useState('')
 
   async function fetchProducts() {
@@ -78,7 +74,6 @@ function App() {
       .select(`
         id,
         transaction_code,
-        event_name,
         transaction_date,
         transaction_type,
         status,
@@ -498,29 +493,6 @@ function App() {
     setSelectedHistoryTransaction(null)
   }
 
-  function addTransactionItem() {
-    setTransactionItems((currentItems) => [
-      ...currentItems,
-      { productId: '', quantity: '' },
-    ])
-  }
-
-  function updateTransactionItem(index, field, value) {
-    setTransactionItems((currentItems) =>
-      currentItems.map((item, itemIndex) =>
-        itemIndex === index ? { ...item, [field]: value } : item
-      )
-    )
-  }
-
-  function removeTransactionItem(index) {
-    setTransactionItems((currentItems) =>
-      currentItems.length > 1
-        ? currentItems.filter((_, itemIndex) => itemIndex !== index)
-        : currentItems
-    )
-  }
-
   async function handleCancelTransaction(transaction) {
     if (!isAdmin || !transaction || transaction.status !== 'posted' || saving) {
       return
@@ -570,56 +542,34 @@ function App() {
     setError('')
     setSuccess('')
 
-    const eventName = transactionEventName.trim()
-    const items = transactionItems.map((item) => ({
-      product: products.find(
-        (product) => String(product.id) === String(item.productId)
-      ),
-      quantity: Number(item.quantity),
-    }))
+    const quantity = Number(transactionQuantity)
+    const product = products.find(
+      (item) => String(item.id) === String(transactionProduct)
+    )
 
-    if (!eventName) {
-      setError('Nama event wajib diisi.')
+    if (!product) {
+      setError('Silakan pilih barang terlebih dahulu.')
       return
     }
 
-    if (items.length === 0) {
-      setError('Tambahkan minimal satu barang ke event.')
+    if (product.is_active === false) {
+      setError('Barang tersebut sudah tidak aktif.')
       return
     }
 
-    const selectedProductIds = new Set()
-    for (const item of items) {
-      if (!item.product) {
-        setError('Pilih barang untuk setiap baris event.')
-        return
-      }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      setError('Jumlah transaksi harus lebih dari 0.')
+      return
+    }
 
-      if (selectedProductIds.has(item.product.id)) {
-        setError('Barang yang sama hanya boleh ditambahkan satu kali per event.')
-        return
-      }
-      selectedProductIds.add(item.product.id)
-
-      if (item.product.is_active === false) {
-        setError(`Barang ${item.product.name} sudah tidak aktif.`)
-        return
-      }
-
-      if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
-        setError(`Jumlah untuk barang ${item.product.name} harus lebih dari 0.`)
-        return
-      }
-
-      if (
-        transactionType === 'outgoing' &&
-        item.quantity > Number(item.product.current_stock || 0)
-      ) {
-        setError(
-          `Stok ${item.product.name} tidak mencukupi. Stok saat ini: ${formatNumber(item.product.current_stock)}.`
-        )
-        return
-      }
+    if (
+      transactionType === 'outgoing' &&
+      quantity > Number(product.current_stock || 0)
+    ) {
+      setError(
+        `Stok ${product.name} tidak mencukupi. Stok saat ini: ${formatNumber(product.current_stock)}.`
+      )
+      return
     }
 
     setSaving(true)
@@ -633,7 +583,6 @@ function App() {
           .insert({
             user_id: user.id,
             transaction_code: transactionCode,
-            event_name: eventName,
             transaction_date: transactionDate,
             transaction_type: transactionType,
             status: 'draft',
@@ -646,13 +595,11 @@ function App() {
 
       const { error: itemError } = await supabase
         .from('stock_transaction_items')
-        .insert(
-          items.map((item) => ({
-            transaction_id: transaction.id,
-            product_id: item.product.id,
-            quantity: item.quantity,
-          }))
-        )
+        .insert({
+          transaction_id: transaction.id,
+          product_id: product.id,
+          quantity,
+        })
 
       if (itemError) throw itemError
 
@@ -667,8 +614,8 @@ function App() {
         `Transaksi ${transactionCode} berhasil disimpan dan stok telah diperbarui.`
       )
 
-      setTransactionItems([{ productId: '', quantity: '' }])
-      setTransactionEventName('')
+      setTransactionProduct('')
+      setTransactionQuantity('')
       setTransactionNotes('')
 
       await Promise.all([fetchProducts(), fetchTransactions()])
@@ -891,18 +838,6 @@ function App() {
           </label>
 
           <label>
-            Nama Event
-            <input
-              type="text"
-              maxLength={100}
-              placeholder="Contoh: Bazaar Ramadhan APG"
-              value={transactionEventName}
-              onChange={(event) => setTransactionEventName(event.target.value)}
-              required
-            />
-          </label>
-
-          <label>
             Tanggal Transaksi
             <input
               type="date"
@@ -912,96 +847,34 @@ function App() {
             />
           </label>
 
-          <div className="transaction-items-editor">
-            <div className="transaction-items-editor-header">
-              <div>
-                <h3>Barang untuk event ini</h3>
-                <p>Tambahkan satu atau beberapa barang beserta jumlahnya.</p>
-              </div>
-              <button
-                type="button"
-                className="secondary-button add-transaction-item"
-                onClick={addTransactionItem}
-                disabled={transactionItems.length >= activeProducts.length}
-              >
-                + Tambah Barang
-              </button>
-            </div>
+          <label>
+            Pilih Barang
+            <select
+              value={transactionProduct}
+              onChange={(event) => setTransactionProduct(event.target.value)}
+              required
+            >
+              <option value="">-- Pilih barang --</option>
+              {activeProducts.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.item_code} - {product.name} (Stok: {formatNumber(product.current_stock)})
+                </option>
+              ))}
+            </select>
+          </label>
 
-            <div className="transaction-item-list">
-              {transactionItems.map((item, index) => {
-                const otherSelectedProductIds = transactionItems
-                  .filter((_, itemIndex) => itemIndex !== index)
-                  .map((transactionItem) =>
-                    String(transactionItem.productId)
-                  )
-
-                return (
-                  <div className="transaction-item-row" key={index}>
-                    <label>
-                      Barang {index + 1}
-                      <select
-                        value={item.productId}
-                        onChange={(event) =>
-                          updateTransactionItem(
-                            index,
-                            'productId',
-                            event.target.value
-                          )
-                        }
-                        required
-                      >
-                        <option value="">-- Pilih barang --</option>
-                        {activeProducts
-                          .filter(
-                            (product) =>
-                              String(product.id) === String(item.productId) ||
-                              !otherSelectedProductIds.includes(
-                                String(product.id)
-                              )
-                          )
-                          .map((product) => (
-                            <option key={product.id} value={product.id}>
-                              {product.item_code} - {product.name} (Stok:{' '}
-                              {formatNumber(product.current_stock)})
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-
-                    <label>
-                      Jumlah
-                      <input
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        placeholder="Masukkan jumlah"
-                        value={item.quantity}
-                        onChange={(event) =>
-                          updateTransactionItem(
-                            index,
-                            'quantity',
-                            event.target.value
-                          )
-                        }
-                        required
-                      />
-                    </label>
-
-                    <button
-                      type="button"
-                      className="remove-transaction-item"
-                      onClick={() => removeTransactionItem(index)}
-                      disabled={transactionItems.length === 1}
-                      aria-label={`Hapus barang ${index + 1}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          <label>
+            Jumlah
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              placeholder="Masukkan jumlah"
+              value={transactionQuantity}
+              onChange={(event) => setTransactionQuantity(event.target.value)}
+              required
+            />
+          </label>
 
           <label>
             Catatan
@@ -1137,227 +1010,6 @@ function App() {
     )
   }
 
-  // HALAMAN RIWAYAT EVENT
-  function renderEventHistoryPage() {
-    const typeNames = {
-      incoming: 'Barang Masuk',
-      outgoing: 'Barang Keluar',
-      return: 'Retur',
-    }
-    const typeIcons = {
-      incoming: '+',
-      outgoing: '−',
-      return: '↩',
-    }
-    const eventFilters = [
-      { id: 'all', label: 'Semua Event' },
-      { id: 'incoming', label: 'Barang Masuk' },
-      { id: 'outgoing', label: 'Barang Keluar' },
-      { id: 'return', label: 'Retur' },
-    ]
-    const filteredEvents = transactions.filter(
-      (transaction) =>
-        eventTypeFilter === 'all' ||
-        transaction.transaction_type === eventTypeFilter
-    )
-    const statusNames = {
-      posted: 'Selesai',
-      cancelled: 'Dibatalkan',
-      draft: 'Draft',
-    }
-
-    return (
-      <div className="event-history-page">
-        <section className="event-overview">
-          <div>
-            <p className="event-overview-kicker">AKTIVITAS PERSEDIAAN</p>
-            <h2>Riwayat event stok</h2>
-            <p>
-              Telusuri setiap barang masuk, barang keluar, dan retur dalam satu
-              timeline.
-            </p>
-          </div>
-          <div className="event-total">
-            <strong>{loading ? '...' : transactions.length}</strong>
-            <span>Total event</span>
-          </div>
-        </section>
-
-        <div className="event-filters" role="group" aria-label="Filter jenis event">
-          {eventFilters.map((filter) => {
-            const count =
-              filter.id === 'all'
-                ? transactions.length
-                : transactions.filter(
-                    (transaction) =>
-                      transaction.transaction_type === filter.id
-                  ).length
-
-            return (
-              <button
-                key={filter.id}
-                type="button"
-                className={`event-filter ${
-                  eventTypeFilter === filter.id ? 'active' : ''
-                }`}
-                onClick={() => setEventTypeFilter(filter.id)}
-                aria-pressed={eventTypeFilter === filter.id}
-              >
-                {filter.label}
-                <span>{loading ? '...' : count}</span>
-              </button>
-            )
-          })}
-        </div>
-
-        {loading ? (
-          <p className="loading-text">Memuat riwayat event...</p>
-        ) : filteredEvents.length === 0 ? (
-          <div className="event-empty-state">
-            <span aria-hidden="true">◷</span>
-            <h3>Belum ada event</h3>
-            <p>
-              {eventTypeFilter === 'all'
-                ? 'Aktivitas transaksi stok akan tampil di sini.'
-                : `Belum ada event ${typeNames[eventTypeFilter]?.toLowerCase() || ''}.`}
-            </p>
-          </div>
-        ) : (
-          <div className="event-timeline">
-            {filteredEvents.map((transaction) => {
-              const items = transaction.stock_transaction_items || []
-              const transactionType =
-                typeNames[transaction.transaction_type] ||
-                transaction.transaction_type
-              const statusClass =
-                transaction.status === 'posted'
-                  ? 'available'
-                  : transaction.status === 'cancelled'
-                    ? 'empty'
-                    : 'low'
-              const isExpanded = expandedEventId === transaction.id
-              const eventDetailsId = `event-details-${transaction.id}`
-
-              return (
-                <article
-                  className={`event-card event-${transaction.transaction_type}`}
-                  key={transaction.id}
-                >
-                  <div className="event-marker" aria-hidden="true">
-                    {typeIcons[transaction.transaction_type] || '•'}
-                  </div>
-                  <div className="event-card-body">
-                    <div className="event-card-topline">
-                      <time dateTime={transaction.transaction_date || undefined}>
-                        {formatDate(transaction.transaction_date)}
-                      </time>
-                      <span
-                        className={`event-type event-type-${transaction.transaction_type}`}
-                      >
-                        {transactionType}
-                      </span>
-                    </div>
-
-                    <div className="event-card-heading">
-                      <button
-                        type="button"
-                        className="event-name-toggle"
-                        onClick={() =>
-                          setExpandedEventId((currentId) =>
-                            currentId === transaction.id ? null : transaction.id
-                          )
-                        }
-                        aria-expanded={isExpanded}
-                        aria-controls={isExpanded ? eventDetailsId : undefined}
-                      >
-                        <span className="event-name-content">
-                          <h3>
-                            {transaction.event_name ||
-                              `${transactionType} - ${transaction.transaction_code}`}
-                          </h3>
-                          <span className="event-code">
-                            {transactionType} · {transaction.transaction_code}
-                          </span>
-                        </span>
-                        <span
-                          className="event-toggle-indicator"
-                          aria-hidden="true"
-                        >
-                          {isExpanded ? '−' : '+'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button history-action-button"
-                        onClick={() => openTransactionDetail(transaction)}
-                      >
-                        Lihat detail
-                      </button>
-                    </div>
-
-                    {isExpanded && (
-                      <div
-                        className="event-expanded-content"
-                        id={eventDetailsId}
-                      >
-                        <div className="event-expanded-status">
-                          <span>Status event</span>
-                          <span className={`status-badge ${statusClass}`}>
-                            {statusNames[transaction.status] ||
-                              transaction.status}
-                          </span>
-                        </div>
-                        <div className="event-items-section">
-                          <div className="event-items-heading">
-                            <h4>Barang dalam event</h4>
-                            <span>{items.length} barang</span>
-                          </div>
-                          <div className="event-items">
-                            {items.length > 0 ? (
-                              items.map((item) => (
-                                <div className="event-item" key={item.id}>
-                                  <span
-                                    className="event-item-icon"
-                                    aria-hidden="true"
-                                  >
-                                    ▦
-                                  </span>
-                                  <div className="event-item-name">
-                                    <strong>
-                                      {item.products?.name || 'Barang'}
-                                    </strong>
-                                    <span>
-                                      {item.products?.item_code || 'Tanpa kode'}
-                                    </span>
-                                  </div>
-                                  <strong className="event-item-quantity">
-                                    {formatNumber(item.quantity)}{' '}
-                                    {item.products?.unit || ''}
-                                  </strong>
-                                </div>
-                              ))
-                            ) : (
-                              <p className="event-no-items">
-                                Tidak ada rincian barang pada event ini.
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        {transaction.notes && (
-                          <p className="event-note">{transaction.notes}</p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    )
-  }
-
   // HALAMAN LAPORAN
   function renderReportPage() {
     const incomingCount = transactions.filter(
@@ -1374,23 +1026,13 @@ function App() {
       (item) =>
         item.transaction_type === 'return' && item.status === 'posted'
     ).length
-    const eventTypeNames = {
-      incoming: 'Barang Masuk',
-      outgoing: 'Barang Keluar',
-      return: 'Retur',
-    }
-    const eventStatusNames = {
-      posted: 'Selesai',
-      cancelled: 'Dibatalkan',
-      draft: 'Draft',
-    }
 
     return (
       <section className="table-section">
         <div className="section-heading">
           <div>
             <h2>Laporan Stok</h2>
-            <p>Ringkasan persediaan dan aktivitas event stok.</p>
+            <p>Ringkasan kondisi persediaan dan aktivitas transaksi.</p>
           </div>
           <button className="refresh-button" onClick={() => window.print()}>
             Cetak Laporan
@@ -1422,115 +1064,15 @@ function App() {
               <span>Transaksi diposting</span>
             </div>
           </div>
-
-          <div className="stat-card">
-            <div className="stat-icon green">◷</div>
-            <div>
-              <p>Total Event Stok</p>
-              <h2>{transactions.length}</h2>
-              <span>Semua jenis dan status event</span>
-            </div>
-          </div>
         </section>
 
         <div className="report-summary">
-          <h3>Ringkasan Event</h3>
-          <p>Barang masuk: <strong>{incomingCount}</strong> event</p>
-          <p>Barang keluar: <strong>{outgoingCount}</strong> event</p>
-          <p>Retur: <strong>{returnCount}</strong> event</p>
-          <p>Total event: <strong>{transactions.length}</strong></p>
+          <h3>Ringkasan Transaksi</h3>
+          <p>Barang masuk: <strong>{incomingCount}</strong> transaksi</p>
+          <p>Barang keluar: <strong>{outgoingCount}</strong> transaksi</p>
+          <p>Retur: <strong>{returnCount}</strong> transaksi</p>
+          <p>Total transaksi: <strong>{transactions.length}</strong></p>
         </div>
-
-        <section className="report-event-panel">
-          <div className="report-event-heading">
-            <div>
-              <h2>Aktivitas Event Terbaru</h2>
-              <p>Event stok terbaru beserta barang yang tercatat.</p>
-            </div>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => changePage('Riwayat Event')}
-            >
-              Lihat semua event →
-            </button>
-          </div>
-
-          {loading ? (
-            <p className="loading-text">Memuat aktivitas event...</p>
-          ) : transactions.length === 0 ? (
-            <p className="loading-text">Belum ada event stok.</p>
-          ) : (
-            <div className="report-event-list">
-              {transactions.slice(0, 5).map((transaction) => {
-                const items = transaction.stock_transaction_items || []
-                const eventType =
-                  eventTypeNames[transaction.transaction_type] ||
-                  transaction.transaction_type
-                const statusClass =
-                  transaction.status === 'posted'
-                    ? 'available'
-                    : transaction.status === 'cancelled'
-                      ? 'empty'
-                      : 'low'
-
-                return (
-                  <article
-                    className={`report-event-row report-event-${transaction.transaction_type}`}
-                    key={transaction.id}
-                  >
-                    <span className="report-event-icon" aria-hidden="true">
-                      {transaction.transaction_type === 'incoming'
-                        ? '+'
-                        : transaction.transaction_type === 'outgoing'
-                          ? '−'
-                          : '↩'}
-                    </span>
-                    <div className="report-event-content">
-                      <div className="report-event-title-line">
-                        <h3>
-                          {transaction.event_name ||
-                            `${eventType} - ${transaction.transaction_code}`}
-                        </h3>
-                        <time>
-                          {formatDate(transaction.transaction_date)}
-                        </time>
-                      </div>
-                      <div className="report-event-meta">
-                        <span>{eventType}</span>
-                        <span>{transaction.transaction_code}</span>
-                        <span className={`status-badge ${statusClass}`}>
-                          {eventStatusNames[transaction.status] ||
-                            transaction.status}
-                        </span>
-                      </div>
-                      <div className="report-event-products">
-                        {items.length > 0 ? (
-                          items.map((item) => (
-                            <span key={item.id}>
-                              {item.products?.name || 'Barang'} ·{' '}
-                              {formatNumber(item.quantity)}{' '}
-                              {item.products?.unit || ''}
-                            </span>
-                          ))
-                        ) : (
-                          <span>Tidak ada rincian barang</span>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="secondary-button history-action-button report-event-detail"
-                      onClick={() => openTransactionDetail(transaction)}
-                    >
-                      Detail
-                    </button>
-                  </article>
-                )
-              })}
-            </div>
-          )}
-        </section>
 
         <div className="section-heading">
           <h2>Rekap Persediaan Barang</h2>
@@ -1768,7 +1310,6 @@ function App() {
     'Data Barang': renderProductPage,
     'Transaksi Stok': renderTransactionPage,
     'Riwayat Transaksi': renderHistoryPage,
-    'Riwayat Event': renderEventHistoryPage,
     Laporan: renderReportPage,
   }
 
@@ -1996,13 +1537,6 @@ function App() {
 
             <div className="detail-info transaction-detail-info">
               <div>
-                <span>Nama event</span>
-                <strong>
-                  {selectedHistoryTransaction.event_name ||
-                    selectedHistoryTransaction.transaction_code}
-                </strong>
-              </div>
-              <div>
                 <span>Tanggal</span>
                 <strong>{formatDate(selectedHistoryTransaction.transaction_date)}</strong>
               </div>
@@ -2026,7 +1560,7 @@ function App() {
               </div>
             </div>
 
-            <h3 className="transaction-items-heading">Barang dalam event</h3>
+            <h3 className="transaction-items-heading">Barang dalam transaksi</h3>
             <div className="table-wrapper transaction-detail-table">
               <table>
                 <thead>
