@@ -7,6 +7,7 @@ const menuItems = [
   { name: 'Data Barang', icon: '▤' },
   { name: 'Transaksi Stok', icon: '⇄' },
   { name: 'Riwayat Transaksi', icon: '▧' },
+  { name: 'Riwayat Event', icon: '◷' },
   { name: 'Laporan', icon: '▥' },
 ]
 
@@ -22,6 +23,29 @@ const formatDate = (value) => {
   })
 }
 
+const formatDateTime = (value) => {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+
+  return date.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+const eventTypeNames = {
+  product_created: 'Barang Ditambahkan',
+  product_updated: 'Barang Diperbarui',
+  product_deactivated: 'Barang Dinonaktifkan',
+  transaction_created: 'Transaksi Dibuat',
+  transaction_posted: 'Transaksi Diposting',
+  transaction_cancelled: 'Transaksi Dibatalkan',
+}
+
 function App() {
   const [activePage, setActivePage] = useState('Dashboard')
   const [session, setSession] = useState(null)
@@ -35,6 +59,9 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
+  const [eventLogs, setEventLogs] = useState([])
+  const [eventLogsLoading, setEventLogsLoading] = useState(false)
+  const [eventLogsError, setEventLogsError] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -95,7 +122,82 @@ function App() {
     setTransactions(data || [])
   }
 
+  async function fetchEventLogs() {
+    setEventLogsLoading(true)
+    setEventLogsError('')
+
+    try {
+      const { data, error } = await supabase
+        .from('event_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+
+      if (error) throw error
+
+      const logs = data || []
+      const userIdsNeedingNames = [
+        ...new Set(
+          logs
+            .filter(
+              (log) =>
+                !(
+                  log.user_name ||
+                  log.full_name ||
+                  log.actor_name ||
+                  log.username
+                ) &&
+                (log.user_id || log.actor_id || log.created_by)
+            )
+            .map((log) => log.user_id || log.actor_id || log.created_by)
+        ),
+      ]
+
+      let profileNames = new Map()
+      if (userIdsNeedingNames.length > 0) {
+        const { data: profiles, error: profileNamesError } = await supabase
+          .from('profiles')
+          .select('user_id, full_name')
+          .in('user_id', userIdsNeedingNames)
+
+        if (profileNamesError) throw profileNamesError
+        profileNames = new Map(
+          (profiles || []).map((item) => [item.user_id, item.full_name])
+        )
+      }
+
+      setEventLogs(
+        logs.map((log) => {
+          const timestamp =
+            log.created_at || log.event_time || log.timestamp
+
+          return {
+            ...log,
+            displayUserName:
+              log.user_name ||
+              log.full_name ||
+              log.actor_name ||
+              log.username ||
+              profileNames.get(log.user_id || log.actor_id || log.created_by) ||
+              log.user_email ||
+              'Nama pengguna tidak tersedia',
+            displayTimestamp: formatDateTime(timestamp),
+          }
+        })
+      )
+    } catch (err) {
+      setEventLogsError(`Gagal memuat riwayat event: ${err.message}`)
+      setEventLogs([])
+    } finally {
+      setEventLogsLoading(false)
+    }
+  }
+
   async function refreshData() {
+    if (activePage === 'Riwayat Event') {
+      await fetchEventLogs()
+      return
+    }
+
     setLoading(true)
     setError('')
 
@@ -146,6 +248,8 @@ function App() {
         setProfileLoading(false)
         setProducts([])
         setTransactions([])
+        setEventLogs([])
+        setEventLogsError('')
         setLoading(false)
         setProfileLoading(false)
         return
@@ -283,6 +387,7 @@ function App() {
     setError('')
     setSuccess('')
     closeModal()
+    if (page === 'Riwayat Event') fetchEventLogs()
   }
 
   function openAddModal() {
@@ -707,52 +812,79 @@ function App() {
 
   // DASHBOARD
   function renderDashboard() {
+    const dashboardProducts = filteredProducts
+      .filter((product) => product.is_active !== false)
+      .slice(0, 10)
+
     return (
       <>
-        <section className="welcome">
+        <section className="welcome dashboard-welcome">
           <div>
             <h2>Selamat datang di APG StockTrack</h2>
             <p>Pantau persediaan dan aktivitas stok barang dengan mudah.</p>
           </div>
-          <div className="welcome-icon">📦</div>
+          <div className="dashboard-hero-art" aria-hidden="true">
+            <span className="hero-sparkle sparkle-one">✦</span>
+            <span className="hero-sparkle sparkle-two">✦</span>
+            <span className="hero-check">✓</span>
+            <span className="hero-box hero-box-back" />
+            <span className="hero-box hero-box-left" />
+            <span className="hero-box hero-box-right" />
+            <span className="hero-box hero-box-front" />
+          </div>
         </section>
 
         <section className="stats-grid">
-          <div className="stat-card">
+          <article className="stat-card stat-products">
             <div className="stat-icon purple">▦</div>
-            <div>
+            <div className="stat-copy">
               <p>Total Jenis Barang</p>
               <h2>{loading ? '...' : totalProducts}</h2>
               <span>Barang aktif</span>
             </div>
-          </div>
+            <svg className="stat-sparkline" viewBox="0 0 64 36" aria-hidden="true">
+              <path d="M3 28 17 16l11 8 13-16 10 8 10-10" />
+              <circle cx="61" cy="6" r="3" />
+            </svg>
+            <span className="stat-pill green">Barang tersedia</span>
+          </article>
 
-          <div className="stat-card">
+          <article className="stat-card stat-total">
             <div className="stat-icon blue">▣</div>
-            <div>
+            <div className="stat-copy">
               <p>Total Stok</p>
               <h2>{loading ? '...' : formatNumber(totalStock)}</h2>
-              <span>Akumulasi stok barang aktif</span>
+              <span>Akumulasi stok</span>
             </div>
-          </div>
+            <svg className="stat-sparkline blue-line" viewBox="0 0 64 36" aria-hidden="true">
+              <path d="M3 29 18 18l10 4 14-14 10 9 9-11" />
+              <path className="trend-arrow" d="M53 6h8v8" />
+            </svg>
+          </article>
 
-          <div className="stat-card">
+          <article className="stat-card stat-empty">
             <div className="stat-icon red">!</div>
-            <div>
+            <div className="stat-copy">
               <p>Stok Habis</p>
               <h2>{loading ? '...' : emptyStock}</h2>
-              <span>Barang dengan stok nol atau kurang</span>
+              <span>Stok nol atau kurang</span>
             </div>
-          </div>
+            <span className={`stat-pill ${emptyStock ? 'red-pill' : 'green'}`}>
+              {emptyStock ? 'Perlu Restock' : 'Aman'}
+            </span>
+          </article>
 
-          <div className="stat-card">
+          <article className="stat-card stat-low">
             <div className="stat-icon orange">⚠</div>
-            <div>
+            <div className="stat-copy">
               <p>Stok Menipis</p>
               <h2>{loading ? '...' : lowStock}</h2>
               <span>Berdasarkan batas minimum</span>
             </div>
-          </div>
+            <span className={`stat-pill ${lowStock ? 'yellow-pill' : 'green'}`}>
+              {lowStock ? 'Segera Dipesan' : 'Aman'}
+            </span>
+          </article>
         </section>
 
         <section className="table-section">
@@ -762,14 +894,15 @@ function App() {
               <p>Data persediaan barang dari database APG.</p>
             </div>
             <button
-              className="refresh-button"
+              className="primary-button dashboard-view-all"
+              type="button"
               onClick={() => changePage('Data Barang')}
             >
-              Lihat Semua Barang →
+              Lihat Semua Barang <span aria-hidden="true">→</span>
             </button>
           </div>
 
-          {renderProductTable(activeProducts.slice(0, 10))}
+          {renderProductTable(dashboardProducts)}
         </section>
       </>
     )
@@ -1006,6 +1139,97 @@ function App() {
               </tbody>
             </table>
           </div>
+        )}
+      </section>
+    )
+  }
+
+  function renderEventHistoryPage() {
+    return (
+      <section className="table-section event-history-section">
+        <div className="section-heading">
+          <div>
+            <h2>Riwayat Event</h2>
+            <p>Aktivitas terbaru yang tercatat di APG StockTrack.</p>
+          </div>
+          <span className="data-count">{eventLogs.length} aktivitas</span>
+        </div>
+
+        {eventLogsLoading ? (
+          <div className="event-history-state" role="status">
+            <span className="event-loading-indicator" aria-hidden="true" />
+            <p>Memuat riwayat event...</p>
+          </div>
+        ) : eventLogsError ? (
+          <div className="event-history-error" role="alert">
+            <p>{eventLogsError}</p>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={fetchEventLogs}
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : eventLogs.length === 0 ? (
+          <div className="event-history-state">
+            <span className="event-empty-icon" aria-hidden="true">◷</span>
+            <h3>Belum ada aktivitas</h3>
+            <p>Event yang tercatat akan muncul di halaman ini.</p>
+          </div>
+        ) : (
+          <ol className="event-timeline">
+            {eventLogs.map((eventLog) => {
+              const eventType =
+                eventLog.event_type ||
+                eventLog.activity_type ||
+                eventLog.action ||
+                eventLog.event_name ||
+                'event'
+              const activityName =
+                eventLog.activity_name ||
+                eventTypeNames[eventType] ||
+                String(eventType).replace(/_/g, ' ')
+              const rawDescription =
+                eventLog.description ?? eventLog.details ?? eventLog.message
+              const description =
+                typeof rawDescription === 'string'
+                  ? rawDescription
+                  : rawDescription
+                    ? JSON.stringify(rawDescription)
+                    : 'Deskripsi tidak tersedia.'
+              const timestamp =
+                eventLog.created_at || eventLog.event_time || eventLog.timestamp
+
+              return (
+                <li className="event-timeline-item" key={eventLog.id}>
+                  <span
+                    className={`event-marker ${
+                      String(eventType).startsWith('transaction')
+                        ? 'transaction-event'
+                        : 'product-event'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {String(eventType).startsWith('transaction') ? '⇄' : '▦'}
+                  </span>
+                  <article className="event-log-card">
+                    <div className="event-log-heading">
+                      <h3>{activityName}</h3>
+                      <time dateTime={timestamp || undefined}>
+                        {eventLog.displayTimestamp}
+                      </time>
+                    </div>
+                    <p className="event-log-description">{description}</p>
+                    <p className="event-log-user">
+                      <span aria-hidden="true">●</span>
+                      {eventLog.displayUserName}
+                    </p>
+                  </article>
+                </li>
+              )
+            })}
+          </ol>
         )}
       </section>
     )
@@ -1311,6 +1535,7 @@ function App() {
     'Data Barang': renderProductPage,
     'Transaksi Stok': renderTransactionPage,
     'Riwayat Transaksi': renderHistoryPage,
+    'Riwayat Event': renderEventHistoryPage,
     Laporan: renderReportPage,
   }
 
@@ -1539,16 +1764,57 @@ function App() {
         </div>
       </aside>
 
-      <main className="main-content">
+      <main className={`main-content ${activePage === 'Dashboard' ? 'dashboard-main' : ''}`}>
         <header className="topbar">
           <div>
             <p className="breadcrumb">Menu / {activePage}</p>
-            <h1>{activePage}</h1>
+            <h1>
+              {activePage}
+              {activePage === 'Dashboard' && (
+                <span className="dashboard-title-sparkle" aria-hidden="true">
+                  {' '}🎉
+                </span>
+              )}
+            </h1>
           </div>
 
-          <button className="refresh-button" onClick={refreshData}>
-            ↻ Refresh Data
-          </button>
+          <div className="topbar-actions">
+            {activePage === 'Dashboard' && (
+              <>
+                <label className="dashboard-search">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m16 16 4 4" />
+                  </svg>
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Cari nama atau kode barang..."
+                    aria-label="Cari barang di dashboard"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="dashboard-alert"
+                  onClick={() => changePage('Data Barang')}
+                  aria-label="Buka daftar barang"
+                  title="Buka daftar barang"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+                    <path d="M10 21h4" />
+                  </svg>
+                  {(emptyStock > 0 || lowStock > 0) && (
+                    <span className="dashboard-alert-dot" />
+                  )}
+                </button>
+              </>
+            )}
+            <button className="refresh-button" onClick={refreshData}>
+              ↻ Refresh Data
+            </button>
+          </div>
         </header>
 
         {error && modalType !== 'detail' && (
