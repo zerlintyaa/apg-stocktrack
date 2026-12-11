@@ -31,6 +31,7 @@ function App() {
   const [authSaving, setAuthSaving] = useState(false)
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -710,7 +711,7 @@ function App() {
       <>
         <section className="welcome">
           <div>
-            <h2>Selamat datang di APG StockTrack test sarah cantik</h2>
+            <h2>Selamat datang di APG StockTrack</h2>
             <p>Pantau persediaan dan aktivitas stok barang dengan mudah.</p>
           </div>
           <div className="welcome-icon">📦</div>
@@ -1317,7 +1318,11 @@ function App() {
     return (
       <div className="auth-screen">
         <div className="auth-card">
-          <div className="auth-brand-icon">A</div>
+          <img
+            className="auth-brand-icon"
+            src="/apg-logo.jpeg"
+            alt="Logo PT. Anugrah Persada Gemilang"
+          />
           <h1>APG StockTrack</h1>
           <p>Memeriksa sesi akun...</p>
           <div className="auth-loading">Mohon tunggu sebentar</div>
@@ -1330,7 +1335,11 @@ function App() {
     return (
       <div className="auth-screen">
         <div className="auth-card">
-          <div className="auth-brand-icon">A</div>
+          <img
+            className="auth-brand-icon"
+            src="/apg-logo.jpeg"
+            alt="Logo PT. Anugrah Persada Gemilang"
+          />
           <h1>APG StockTrack</h1>
           <p>Memuat profil dan hak akses akun...</p>
           <div className="auth-loading">Mohon tunggu sebentar</div>
@@ -1341,65 +1350,134 @@ function App() {
 
   if (!session || !profile) {
     return (
-      <div className="auth-screen">
-        <form className="auth-card" onSubmit={handleLogin}>
-          <div className="auth-brand-icon">A</div>
-          <p className="auth-eyebrow">INVENTORY MANAGEMENT</p>
-          <h1>APG StockTrack</h1>
-          <p className="auth-description">
-            Masuk menggunakan akun yang telah didaftarkan oleh administrator.
-          </p>
+      <div className="auth-screen auth-screen-split">
+        <section className="auth-brand-panel" aria-label="APG StockTrack">
+          <div className="auth-brand-copy">
+            <img
+              className="auth-brand-icon"
+              src="/apg-logo.jpeg"
+              alt="Logo PT. Anugrah Persada Gemilang"
+            />
+            <p className="auth-panel-label">INVENTORY MANAGEMENT</p>
+            <h1>
+              APG
+              <br />
+              StockTrack
+            </h1>
+            <p className="auth-brand-note">
+              Kelola stok dengan lebih rapi, mudah, dan teratur.
+            </p>
+          </div>
+          <div className="auth-box-scene" aria-hidden="true">
+            <span className="auth-box auth-box-back" />
+            <span className="auth-box auth-box-left" />
+            <span className="auth-box auth-box-center" />
+            <span className="auth-box auth-box-right" />
+            <span className="auth-box-floor" />
+          </div>
+        </section>
 
-          {authError && (
-            <div className="error-message auth-error" role="alert">
-              {authError}
+        <div className="auth-form-panel">
+          <form className="auth-card auth-login-card" onSubmit={handleLogin}>
+            <div className="auth-login-brand">
+              <p className="auth-description">
+                Masuk dengan akun APG StockTrack yang sudah terdaftar.
+              </p>
             </div>
-          )}
 
-          {session ? (
-            <button
-              className="auth-submit"
-              type="button"
-              onClick={handleLogout}
-              disabled={authSaving}
-            >
-              Keluar dari akun ini
-            </button>
-          ) : (
-          <>
-          <label className="auth-field">
-            Email
-            <input
-              type="email"
-              value={loginEmail}
-              onChange={(event) => setLoginEmail(event.target.value)}
-              placeholder="nama@email.com"
-              autoComplete="username"
-              required
-            />
-          </label>
+            {authError && (
+              <div className="error-message auth-error" role="alert">
+                {authError}
+              </div>
+            )}
 
-          <label className="auth-field">
-            Password
-            <input
-              type="password"
-              value={loginPassword}
-              onChange={(event) => setLoginPassword(event.target.value)}
-              placeholder="Masukkan password"
-              autoComplete="current-password"
-              required
-            />
-          </label>
+            {session ? (
+              <button
+                className="auth-submit"
+                type="button"
+                onClick={handleLogout}
+                disabled={authSaving}
+              >
+                Keluar dari akun ini
+              </button>
+            ) : (
+              <>
+                <div className="auth-field auth-field-compact">
+                  <label className="auth-field-label" htmlFor="login-email">
+                    Email
+                  </label>
+                  <span className="auth-input-wrap">
+                    <svg
+                      className="auth-input-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="5" width="18" height="14" rx="3" />
+                      <path d="m4 7 8 6 8-6" />
+                    </svg>
+                    <input
+                      id="login-email"
+                      type="email"
+                      value={loginEmail}
+                      onChange={(event) => setLoginEmail(event.target.value)}
+                      placeholder="Email"
+                      autoComplete="username"
+                      required
+                    />
+                  </span>
+                </div>
 
-          <button className="auth-submit" type="submit" disabled={authSaving}>
-            {authSaving ? 'Memproses...' : 'Masuk'}
-          </button>
-          <p className="auth-footnote">
-            Jika belum memiliki akses, hubungi administrator APG StockTrack.
-          </p>
-          </>
-          )}
-        </form>
+                <div className="auth-field auth-field-compact">
+                  <label className="auth-field-label" htmlFor="login-password">
+                    Password
+                  </label>
+                  <span className="auth-input-wrap">
+                    <svg
+                      className="auth-input-icon"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <rect x="4" y="10" width="16" height="11" rx="2.5" />
+                      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+                      <path d="M12 14v3" />
+                    </svg>
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={loginPassword}
+                      onChange={(event) => setLoginPassword(event.target.value)}
+                      placeholder="Password"
+                      autoComplete="current-password"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-password-toggle"
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      aria-label={
+                        showPassword
+                          ? 'Sembunyikan password'
+                          : 'Tampilkan password'
+                      }
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" />
+                        <circle cx="12" cy="12" r="2.5" />
+                      </svg>
+                    </button>
+                  </span>
+                </div>
+
+                <button className="auth-submit" type="submit" disabled={authSaving}>
+                  {authSaving ? 'Memproses...' : 'Masuk'}
+                </button>
+                <p className="auth-footnote">
+                  Jika belum memiliki akses, hubungi administrator.
+                </p>
+              </>
+            )}
+          </form>
+        </div>
       </div>
     )
   }
@@ -1408,7 +1486,11 @@ function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">A</div>
+          <img
+            className="brand-icon"
+            src="/apg-logo.jpeg"
+            alt="Logo PT. Anugrah Persada Gemilang"
+          />
           <div>
             <h2>APG StockTrack</h2>
             <span>Inventory Management</span>
@@ -1425,6 +1507,7 @@ function App() {
               className={`nav-item ${
                 activePage === item.name ? 'active' : ''
               }`}
+              data-menu={item.name}
               onClick={() => changePage(item.name)}
             >
               <span className="nav-icon">{item.icon}</span>
