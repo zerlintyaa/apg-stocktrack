@@ -7,7 +7,6 @@ const menuItems = [
   { name: 'Data Barang', icon: '▤' },
   { name: 'Transaksi Stok', icon: '⇄' },
   { name: 'Riwayat Transaksi', icon: '▧' },
-  { name: 'Riwayat Event', icon: '◷' },
   { name: 'Laporan', icon: '▥' },
 ]
 

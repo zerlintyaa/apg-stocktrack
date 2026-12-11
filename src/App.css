@@ -162,14 +162,6 @@ button {
   --menu-hover-bg: #fff9df;
 }
 
-.nav-item[data-menu='Riwayat Event'] {
-  --menu-color: #16847f;
-  --menu-bg: #f1fbfa;
-  --menu-border: #d7eeec;
-  --menu-icon-bg: #e2f5f3;
-  --menu-hover-bg: #e8f7f5;
-}
-
 .nav-item[data-menu='Laporan'] {
   --menu-color: #bc3037;
   --menu-bg: #fff7f7;
