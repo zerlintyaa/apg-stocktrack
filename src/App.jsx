@@ -279,7 +279,7 @@ function App() {
 
       const { data, error: profileError } = await supabase
         .from('profiles')
-        .select('user_id, full_name, role')
+        .select('user_id, full_name, role, must_change_password')
         .eq('user_id', session.user.id)
         .maybeSingle()
 
@@ -381,12 +381,22 @@ function App() {
 
       if (updateError) throw updateError
 
+      // Untuk akun undangan, tandai bahwa pengguna sudah menyelesaikan setup password.
+      if (profile?.must_change_password) {
+        const { error: setupError } = await supabase.rpc('complete_password_setup')
+        if (setupError) {
+          throw new Error(
+            `Password sudah diperbarui, tetapi status setup belum berhasil disimpan. Coba tekan Simpan Password Baru sekali lagi. Detail: ${setupError.message}`
+          )
+        }
+      }
+
       setNewPassword('')
       setConfirmPassword('')
       setIsPasswordRecovery(false)
       setAuthNotice('Password berhasil diperbarui. Silakan login menggunakan password baru.')
 
-      // Tutup sesi recovery agar pengguna masuk kembali memakai password barunya.
+      // Tutup sesi recovery/setup agar pengguna masuk kembali memakai password barunya.
       const { error: logoutError } = await supabase.auth.signOut()
       if (logoutError) {
         setAuthError(`Password berhasil diperbarui, tetapi sesi belum berhasil ditutup: ${logoutError.message}`)
@@ -1616,7 +1626,7 @@ function App() {
     )
   }
 
-  if (isPasswordRecovery) {
+  if (isPasswordRecovery || profile?.must_change_password) {
     return (
       <div className="auth-screen auth-screen-split">
         <section className="auth-brand-panel" aria-label="APG StockTrack">
@@ -1648,9 +1658,11 @@ function App() {
         <div className="auth-form-panel">
           <form className="auth-card auth-login-card" onSubmit={handleUpdatePassword}>
             <div className="auth-login-brand">
-              <h2>Reset Password</h2>
+              <h2>{profile?.must_change_password ? 'Buat Password' : 'Reset Password'}</h2>
               <p className="auth-description">
-                Masukkan password baru untuk akun APG StockTrack.
+                {profile?.must_change_password
+                  ? 'Buat password untuk akun APG StockTrack agar bisa login kembali kapan saja.'
+                  : 'Masukkan password baru untuk akun APG StockTrack.'}
               </p>
             </div>
 
@@ -1701,10 +1713,10 @@ function App() {
               type="submit"
               disabled={passwordResetLoading}
             >
-              {passwordResetLoading ? 'Menyimpan...' : 'Simpan Password Baru'}
+              {passwordResetLoading ? 'Menyimpan...' : profile?.must_change_password ? 'Buat Password' : 'Simpan Password Baru'}
             </button>
             <p className="auth-footnote">
-              Setelah password diperbarui, kamu akan diminta login kembali.
+              Setelah password dibuat, kamu akan diminta login kembali menggunakan password tersebut.
             </p>
           </form>
         </div>
