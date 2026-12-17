@@ -57,6 +57,11 @@ function App() {
   const [loginPassword, setLoginPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false)
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordResetLoading, setPasswordResetLoading] = useState(false)
+  const [authNotice, setAuthNotice] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
   const [eventLogs, setEventLogs] = useState([])
@@ -226,9 +231,17 @@ function App() {
     })
 
     const { data: authListener } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => {
+      (event, nextSession) => {
         setSession(nextSession)
         setAuthError('')
+
+        // Supabase mengirim event ini ketika pengguna membuka tautan recovery.
+        if (event === 'PASSWORD_RECOVERY') {
+          setIsPasswordRecovery(true)
+          setAuthNotice('')
+          setNewPassword('')
+          setConfirmPassword('')
+        }
       }
     )
 
@@ -336,6 +349,47 @@ function App() {
     else setLoginPassword('')
 
     setAuthSaving(false)
+  }
+
+  async function handleUpdatePassword(event) {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+
+    if (newPassword.length < 6) {
+      setAuthError('Password minimal 6 karakter.')
+      return
+    }
+
+    if (newPassword !== confirmPassword) {
+      setAuthError('Konfirmasi password tidak cocok.')
+      return
+    }
+
+    setPasswordResetLoading(true)
+
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: newPassword,
+      })
+
+      if (updateError) throw updateError
+
+      setNewPassword('')
+      setConfirmPassword('')
+      setIsPasswordRecovery(false)
+      setAuthNotice('Password berhasil diperbarui. Silakan login menggunakan password baru.')
+
+      // Tutup sesi recovery agar pengguna masuk kembali memakai password barunya.
+      const { error: logoutError } = await supabase.auth.signOut()
+      if (logoutError) {
+        setAuthError(`Password berhasil diperbarui, tetapi sesi belum berhasil ditutup: ${logoutError.message}`)
+      }
+    } catch (err) {
+      setAuthError(`Gagal memperbarui password: ${err.message}`)
+    } finally {
+      setPasswordResetLoading(false)
+    }
   }
 
   async function handleLogout() {
@@ -1556,6 +1610,102 @@ function App() {
     )
   }
 
+  if (isPasswordRecovery) {
+    return (
+      <div className="auth-screen auth-screen-split">
+        <section className="auth-brand-panel" aria-label="APG StockTrack">
+          <div className="auth-brand-copy">
+            <img
+              className="auth-brand-icon"
+              src="/apg-logo.jpeg"
+              alt="Logo PT. Anugrah Persada Gemilang"
+            />
+            <p className="auth-panel-label">ACCOUNT SECURITY</p>
+            <h1>
+              APG
+              <br />
+              StockTrack
+            </h1>
+            <p className="auth-brand-note">
+              Buat password baru untuk mengamankan akun kamu.
+            </p>
+          </div>
+          <div className="auth-box-scene" aria-hidden="true">
+            <span className="auth-box auth-box-back" />
+            <span className="auth-box auth-box-left" />
+            <span className="auth-box auth-box-center" />
+            <span className="auth-box auth-box-right" />
+            <span className="auth-box-floor" />
+          </div>
+        </section>
+
+        <div className="auth-form-panel">
+          <form className="auth-card auth-login-card" onSubmit={handleUpdatePassword}>
+            <div className="auth-login-brand">
+              <h2>Reset Password</h2>
+              <p className="auth-description">
+                Masukkan password baru untuk akun APG StockTrack.
+              </p>
+            </div>
+
+            {authError && (
+              <div className="error-message auth-error" role="alert">
+                {authError}
+              </div>
+            )}
+
+            <div className="auth-field auth-field-compact">
+              <label className="auth-field-label" htmlFor="new-password">
+                Password Baru
+              </label>
+              <span className="auth-input-wrap">
+                <input
+                  id="new-password"
+                  type="password"
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  placeholder="Masukkan password baru"
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </span>
+            </div>
+
+            <div className="auth-field auth-field-compact">
+              <label className="auth-field-label" htmlFor="confirm-new-password">
+                Konfirmasi Password Baru
+              </label>
+              <span className="auth-input-wrap">
+                <input
+                  id="confirm-new-password"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  placeholder="Ulangi password baru"
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </span>
+            </div>
+
+            <button
+              className="auth-submit"
+              type="submit"
+              disabled={passwordResetLoading}
+            >
+              {passwordResetLoading ? 'Menyimpan...' : 'Simpan Password Baru'}
+            </button>
+            <p className="auth-footnote">
+              Setelah password diperbarui, kamu akan diminta login kembali.
+            </p>
+          </form>
+        </div>
+      </div>
+    )
+  }
+
   if (session && profileLoading) {
     return (
       <div className="auth-screen">
@@ -1613,6 +1763,12 @@ function App() {
             {authError && (
               <div className="error-message auth-error" role="alert">
                 {authError}
+              </div>
+            )}
+
+            {authNotice && (
+              <div className="success-message" role="status">
+                {authNotice}
               </div>
             )}
 
