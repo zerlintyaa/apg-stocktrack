@@ -53,14 +53,17 @@ function App() {
   const [authInitializing, setAuthInitializing] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
   const [authSaving, setAuthSaving] = useState(false)
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return /(?:^|&)type=recovery(?:&|$)/.test(window.location.hash.replace(/^#/, ''))
+  })
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordResetLoading, setPasswordResetLoading] = useState(false)
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
-  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false)
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [passwordResetLoading, setPasswordResetLoading] = useState(false)
   const [authNotice, setAuthNotice] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -215,9 +218,26 @@ function App() {
     }
   }
 
-  // Memulihkan sesi login dan memantau perubahan autentikasi.
+  // Memulihkan sesi dan menangani callback reset password dari Supabase.
   useEffect(() => {
     let mounted = true
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (event, nextSession) => {
+        if (!mounted) return
+
+        // Jangan biarkan sesi recovery langsung masuk ke dashboard.
+        if (event === 'PASSWORD_RECOVERY') {
+          setIsPasswordRecovery(true)
+          setAuthNotice('')
+          setNewPassword('')
+          setConfirmPassword('')
+        }
+
+        setSession(nextSession)
+        setAuthError('')
+      }
+    )
 
     supabase.auth.getSession().then(({ data, error: sessionError }) => {
       if (!mounted) return
@@ -229,21 +249,6 @@ function App() {
       setAuthError(err.message)
       setAuthInitializing(false)
     })
-
-    const { data: authListener } = supabase.auth.onAuthStateChange(
-      (event, nextSession) => {
-        setSession(nextSession)
-        setAuthError('')
-
-        // Supabase mengirim event ini ketika pengguna membuka tautan recovery.
-        if (event === 'PASSWORD_RECOVERY') {
-          setIsPasswordRecovery(true)
-          setAuthNotice('')
-          setNewPassword('')
-          setConfirmPassword('')
-        }
-      }
-    )
 
     return () => {
       mounted = false
@@ -339,6 +344,7 @@ function App() {
     event.preventDefault()
     setAuthSaving(true)
     setAuthError('')
+    setAuthNotice('')
 
     const { error: loginError } = await supabase.auth.signInWithPassword({
       email: loginEmail.trim(),
