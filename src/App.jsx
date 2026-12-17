@@ -29,6 +29,13 @@ function App() {
   const [authInitializing, setAuthInitializing] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
   const [authSaving, setAuthSaving] = useState(false)
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return /(?:^|&)type=recovery(?:&|$)/.test(window.location.hash.replace(/^#/, ''))
+  })
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [recoverySuccess, setRecoverySuccess] = useState('')
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -108,9 +115,26 @@ function App() {
     }
   }
 
-  // Memulihkan sesi login dan memantau perubahan autentikasi.
+  // Memulihkan sesi dan menangani callback reset password dari Supabase.
   useEffect(() => {
     let mounted = true
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(
+      (event, nextSession) => {
+        if (!mounted) return
+
+        // Jangan biarkan sesi recovery langsung masuk ke dashboard.
+        if (event === 'PASSWORD_RECOVERY') {
+          setIsPasswordRecovery(true)
+          setRecoverySuccess('')
+          setNewPassword('')
+          setConfirmNewPassword('')
+        }
+
+        setSession(nextSession)
+        setAuthError('')
+      }
+    )
 
     supabase.auth.getSession().then(({ data, error: sessionError }) => {
       if (!mounted) return
@@ -122,13 +146,6 @@ function App() {
       setAuthError(err.message)
       setAuthInitializing(false)
     })
-
-    const { data: authListener } = supabase.auth.onAuthStateChange(
-      (_event, nextSession) => {
-        setSession(nextSession)
-        setAuthError('')
-      }
-    )
 
     return () => {
       mounted = false
@@ -222,6 +239,7 @@ function App() {
     event.preventDefault()
     setAuthSaving(true)
     setAuthError('')
+    setRecoverySuccess('')
 
     const { error: loginError } = await supabase.auth.signInWithPassword({
       email: loginEmail.trim(),
@@ -230,6 +248,55 @@ function App() {
 
     if (loginError) setAuthError(loginError.message)
     else setLoginPassword('')
+
+    setAuthSaving(false)
+  }
+
+  async function handleUpdatePassword(event) {
+    event.preventDefault()
+    setAuthError('')
+    setRecoverySuccess('')
+
+    if (newPassword.length < 6) {
+      setAuthError('Password baru minimal 6 karakter.')
+      return
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setAuthError('Konfirmasi password tidak sama.')
+      return
+    }
+
+    setAuthSaving(true)
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    })
+
+    if (updateError) {
+      setAuthError(`Gagal memperbarui password: ${updateError.message}`)
+      setAuthSaving(false)
+      return
+    }
+
+    // Akhiri sesi recovery agar pengguna masuk kembali memakai password baru.
+    const { error: logoutError } = await supabase.auth.signOut()
+
+    setIsPasswordRecovery(false)
+    setNewPassword('')
+    setConfirmNewPassword('')
+    setLoginPassword('')
+
+    if (logoutError) {
+      setRecoverySuccess(
+        'Password berhasil diperbarui. Silakan keluar dari sesi ini, lalu masuk kembali dengan password baru.'
+      )
+      setAuthError(`Catatan: ${logoutError.message}`)
+    } else {
+      setRecoverySuccess(
+        'Password berhasil diperbarui. Silakan masuk menggunakan password baru.'
+      )
+    }
 
     setAuthSaving(false)
   }
@@ -1331,6 +1398,111 @@ function App() {
     )
   }
 
+  if (isPasswordRecovery) {
+    return (
+      <div className="auth-screen auth-screen-split">
+        <section className="auth-brand-panel" aria-label="APG StockTrack">
+          <div className="auth-brand-copy">
+            <img
+              className="auth-brand-icon"
+              src="/apg-logo.jpeg"
+              alt="Logo PT. Anugrah Persada Gemilang"
+            />
+            <p className="auth-panel-label">INVENTORY MANAGEMENT</p>
+            <h1>
+              APG
+              <br />
+              StockTrack
+            </h1>
+            <p className="auth-brand-note">
+              Kelola stok dengan lebih rapi, mudah, dan teratur.
+            </p>
+          </div>
+          <div className="auth-box-scene" aria-hidden="true">
+            <span className="auth-box auth-box-back" />
+            <span className="auth-box auth-box-left" />
+            <span className="auth-box auth-box-center" />
+            <span className="auth-box auth-box-right" />
+            <span className="auth-box-floor" />
+          </div>
+        </section>
+
+        <div className="auth-form-panel">
+          <form
+            className="auth-card auth-login-card"
+            onSubmit={handleUpdatePassword}
+          >
+            <div className="auth-login-brand">
+              <h2>Atur Password Baru</h2>
+              <p className="auth-description">
+                Buat password baru untuk akun APG StockTrack kamu.
+              </p>
+            </div>
+
+            {authError && (
+              <div className="error-message auth-error" role="alert">
+                {authError}
+              </div>
+            )}
+
+            {recoverySuccess && (
+              <div className="success-message" role="status">
+                {recoverySuccess}
+              </div>
+            )}
+
+            <div className="auth-field auth-field-compact">
+              <label className="auth-field-label" htmlFor="new-password">
+                Password Baru
+              </label>
+              <span className="auth-input-wrap">
+                <input
+                  id="new-password"
+                  type="password"
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </span>
+            </div>
+
+            <div className="auth-field auth-field-compact">
+              <label
+                className="auth-field-label"
+                htmlFor="confirm-new-password"
+              >
+                Konfirmasi Password Baru
+              </label>
+              <span className="auth-input-wrap">
+                <input
+                  id="confirm-new-password"
+                  type="password"
+                  value={confirmNewPassword}
+                  onChange={(event) => setConfirmNewPassword(event.target.value)}
+                  placeholder="Ulangi password baru"
+                  autoComplete="new-password"
+                  minLength={6}
+                  required
+                />
+              </span>
+            </div>
+
+            <button
+              className="auth-submit"
+              type="submit"
+              disabled={authSaving}
+            >
+              {authSaving ? 'Menyimpan...' : 'Simpan Password Baru'}
+            </button>
+          </form>
+        </div>
+      </div>
+    )
+  }
+
   if (session && profileLoading) {
     return (
       <div className="auth-screen">
@@ -1388,6 +1560,12 @@ function App() {
             {authError && (
               <div className="error-message auth-error" role="alert">
                 {authError}
+              </div>
+            )}
+
+            {recoverySuccess && (
+              <div className="success-message" role="status">
+                {recoverySuccess}
               </div>
             )}
 
