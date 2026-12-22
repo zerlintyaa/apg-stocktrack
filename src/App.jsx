@@ -1029,6 +1029,39 @@ function App() {
     }
   }
 
+  // HAPUS BARANG SECARA PERMANEN
+  async function handleDeleteProduct() {
+    if (!isAdmin || !selectedProduct || saving) return
+
+    const confirmed = window.confirm(
+      `Apakah kamu yakin ingin menghapus barang "${selectedProduct.name}" (${selectedProduct.item_code}) secara permanen?\n\nData yang sudah dihapus tidak dapat dikembalikan.`
+    )
+
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      const { error: deleteError } = await supabase.rpc('delete_product', {
+        p_product_id: selectedProduct.id,
+      })
+
+      if (deleteError) throw deleteError
+
+      const deletedProductName = selectedProduct.name
+
+      closeModal()
+      setSuccess(`Barang "${deletedProductName}" berhasil dihapus secara permanen.`)
+      await fetchProducts()
+    } catch (err) {
+      setError(`Gagal menghapus barang: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   function openTransactionDetail(transaction) {
     setSelectedHistoryTransaction(transaction)
     setError('')
@@ -1869,6 +1902,19 @@ function App() {
                         : selectedProduct.is_active === false
                           ? 'Aktifkan Kembali'
                           : 'Nonaktifkan Barang'}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={handleDeleteProduct}
+                      disabled={saving}
+                      style={{
+                        color: '#dc2626',
+                        borderColor: '#fecaca',
+                      }}
+                    >
+                      {saving ? 'Memproses...' : 'Hapus Barang'}
                     </button>
                   </>
                 )}
