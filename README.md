@@ -111,13 +111,9 @@ npm install
 Buat file `.env` di direktori utama proyek, kemudian tambahkan konfigurasi berikut:
 
 ```env
-VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+VITE_SUPABASE_URL=https://lakdxkruebqtkwcxnhry.supabase.co
+VITE_SUPABASE_ANON_KEY=sb_publishable_J5a9uGiFJeivWTddDYNVRg_tNeTfItV
 ```
-
-Ganti nilai tersebut dengan URL dan anon key dari proyek Supabase yang digunakan.
-
-**Catatan:** Jangan mengunggah kredensial pribadi, service role key, atau informasi sensitif lainnya ke repository publik.
 
 ### 5. Jalankan Aplikasi
 
