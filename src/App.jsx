@@ -2030,6 +2030,16 @@ function App() {
         item.transaction_type === 'return' && item.status === 'posted'
     ).length
 
+    // Transaksi dibatalkan tetap masuk total riwayat, tetapi tidak dihitung
+    // sebagai barang masuk, barang keluar, atau retur yang berhasil diposting.
+    const cancelledCount = transactions.filter(
+      (item) => item.status === 'cancelled'
+    ).length
+
+    const postedCount = transactions.filter(
+      (item) => item.status === 'posted'
+    ).length
+
     return (
       <section className="table-section">
         <div className="section-heading">
@@ -2074,7 +2084,9 @@ function App() {
           <p>Barang masuk: <strong>{incomingCount}</strong> transaksi</p>
           <p>Barang keluar: <strong>{outgoingCount}</strong> transaksi</p>
           <p>Retur: <strong>{returnCount}</strong> transaksi</p>
-          <p>Total transaksi: <strong>{transactions.length}</strong></p>
+          <p>Transaksi berhasil diposting: <strong>{postedCount}</strong> transaksi</p>
+          <p>Transaksi dibatalkan: <strong>{cancelledCount}</strong> transaksi</p>
+          <p>Total seluruh transaksi: <strong>{transactions.length}</strong> transaksi</p>
         </div>
 
         <div className="section-heading">
