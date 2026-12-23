@@ -8,6 +8,7 @@ const menuItems = [
   { name: 'Transaksi Stok', icon: '⇄' },
   { name: 'Riwayat Transaksi', icon: '▧' },
   { name: 'Riwayat Event', icon: '◷' },
+  { name: 'Riwayat Aktivitas', icon: '◉' },
   { name: 'Laporan', icon: '▥' },
 ]
 
@@ -70,6 +71,32 @@ function App() {
   const [eventLogs, setEventLogs] = useState([])
   const [eventLogsLoading, setEventLogsLoading] = useState(false)
   const [eventLogsError, setEventLogsError] = useState('')
+  const [activityLogs, setActivityLogs] = useState([])
+  const [activityLogsLoading, setActivityLogsLoading] = useState(false)
+  const [activityLogsError, setActivityLogsError] = useState('')
+  const [activitySearch, setActivitySearch] = useState('')
+  const [activityTypeFilter, setActivityTypeFilter] = useState('all')
+  const [activityStartDate, setActivityStartDate] = useState('')
+  const [activityEndDate, setActivityEndDate] = useState('')
+  const [showNotifications, setShowNotifications] = useState(false)
+  const [readNotificationKeys, setReadNotificationKeys] = useState(() => new Set())
+  const [rentalEvents, setRentalEvents] = useState([])
+  const [rentalEventsLoading, setRentalEventsLoading] = useState(false)
+  const [rentalEventsError, setRentalEventsError] = useState('')
+  const [rentalDialog, setRentalDialog] = useState(null)
+  const [rentalAction, setRentalAction] = useState('')
+  const [rentalOutgoingQuantities, setRentalOutgoingQuantities] = useState({})
+  const [rentalReturnQuantities, setRentalReturnQuantities] = useState({})
+  const [rentalEventForm, setRentalEventForm] = useState({
+    event_name: '',
+    client_name: '',
+    event_location: '',
+    start_date: '',
+    end_date: '',
+    planned_return_date: '',
+    notes: '',
+    items: [{ product_id: '', quantity_reserved: '' }],
+  })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -109,6 +136,7 @@ function App() {
       .from('stock_transactions')
       .select(`
         id,
+        user_id,
         transaction_code,
         transaction_date,
         transaction_type,
@@ -127,7 +155,77 @@ function App() {
       .order('transaction_date', { ascending: false })
 
     if (error) throw error
-    setTransactions(data || [])
+
+    const transactionRows = data || []
+    const userIds = [...new Set(transactionRows.map((item) => item.user_id).filter(Boolean))]
+    let profilesByUserId = {}
+
+    if (userIds.length > 0) {
+      const { data: profileRows, error: profilesError } = await supabase
+        .from('profiles')
+        .select('user_id, full_name, role')
+        .in('user_id', userIds)
+
+      if (profilesError) throw profilesError
+
+      profilesByUserId = Object.fromEntries(
+        (profileRows || []).map((item) => [item.user_id, item])
+      )
+    }
+
+    setTransactions(
+      transactionRows.map((item) => ({
+        ...item,
+        creator_profile: profilesByUserId[item.user_id] || null,
+      }))
+    )
+  }
+
+  async function fetchActivityLogs() {
+    setActivityLogsLoading(true)
+    setActivityLogsError('')
+
+    try {
+      const { data, error } = await supabase
+        .from('event_logs')
+        .select('id, event_name, description, user_id, entity_type, entity_id, metadata, created_at')
+        .order('created_at', { ascending: false })
+        .limit(100)
+
+      if (error) throw error
+
+      const logs = data || []
+      const userIds = [...new Set(logs.map((item) => item.user_id).filter(Boolean))]
+      let profilesByUserId = {}
+
+      if (userIds.length > 0) {
+        const { data: profileRows, error: profilesError } = await supabase
+          .from('profiles')
+          .select('user_id, full_name, role')
+          .in('user_id', userIds)
+
+        if (profilesError) throw profilesError
+
+        profilesByUserId = Object.fromEntries(
+          (profileRows || []).map((item) => [item.user_id, item])
+        )
+      }
+
+      // Riwayat aktivitas hanya menampilkan tindakan Admin dan Staff.
+      setActivityLogs(
+        logs
+          .map((item) => ({
+            ...item,
+            actor: profilesByUserId[item.user_id] || null,
+          }))
+          .filter((item) => ['admin', 'staff'].includes(item.actor?.role))
+      )
+    } catch (err) {
+      setActivityLogsError(`Gagal memuat riwayat aktivitas: ${err.message}`)
+      setActivityLogs([])
+    } finally {
+      setActivityLogsLoading(false)
+    }
   }
 
   async function fetchEventLogs() {
@@ -201,6 +299,11 @@ function App() {
   }
 
   async function refreshData() {
+    if (activePage === 'Riwayat Aktivitas') {
+      await fetchActivityLogs()
+      return
+    }
+
     if (activePage === 'Riwayat Event') {
       await fetchEventLogs()
       return
@@ -325,6 +428,21 @@ function App() {
   }, [session?.user?.id])
 
   const user = session?.user || null
+  useEffect(() => {
+    if (!user?.id) {
+      setReadNotificationKeys(new Set())
+      return
+    }
+
+    try {
+      const stored = localStorage.getItem(`apg-stocktrack-read-notifications:${user.id}`)
+      const parsed = stored ? JSON.parse(stored) : []
+      setReadNotificationKeys(new Set(Array.isArray(parsed) ? parsed : []))
+    } catch {
+      setReadNotificationKeys(new Set())
+    }
+  }, [user?.id])
+
   const role = profile?.role || ''
   const isAdmin = role === 'admin'
   const canCreateTransactions = role === 'admin' || role === 'staff'
@@ -444,6 +562,52 @@ function App() {
     )
   }).length
 
+  const notificationItems = activeProducts
+    .filter((product) => {
+      const stock = Number(product.current_stock || 0)
+      const minimum = Number(product.minimum_stock || 0)
+      return stock <= 0 || (product.minimum_stock != null && stock <= minimum)
+    })
+    .map((product) => ({
+      ...product,
+      notificationType: Number(product.current_stock || 0) <= 0 ? 'empty' : 'low',
+    }))
+    .sort((a, b) => {
+      if (a.notificationType !== b.notificationType) {
+        return a.notificationType === 'empty' ? -1 : 1
+      }
+      return a.name.localeCompare(b.name, 'id')
+    })
+
+  const getNotificationKey = (product) =>
+    `${product.id}:${product.notificationType}:${Number(product.current_stock || 0)}:${Number(product.minimum_stock || 0)}`
+
+  const unreadNotificationItems = notificationItems.filter(
+    (product) => !readNotificationKeys.has(getNotificationKey(product))
+  )
+
+  function markNotificationsAsRead() {
+    const keysToRead = notificationItems.map(getNotificationKey)
+    const nextReadKeys = new Set([...readNotificationKeys, ...keysToRead])
+    setReadNotificationKeys(nextReadKeys)
+
+    if (user?.id) {
+      try {
+        localStorage.setItem(
+          `apg-stocktrack-read-notifications:${user.id}`,
+          JSON.stringify([...nextReadKeys])
+        )
+      } catch {
+        // Notifikasi tetap dianggap dibaca selama sesi berjalan jika storage tidak tersedia.
+      }
+    }
+  }
+
+  function toggleNotifications() {
+    if (!showNotifications) markNotificationsAsRead()
+    setShowNotifications((previous) => !previous)
+  }
+
   const filteredProducts = useMemo(() => {
     const keyword = search.toLowerCase().trim()
 
@@ -453,11 +617,390 @@ function App() {
   }, [products, search])
 
   function changePage(page) {
+    setShowNotifications(false)
     setActivePage(page)
     setError('')
     setSuccess('')
     closeModal()
     if (page === 'Riwayat Event') fetchEventLogs()
+    if (page === 'Riwayat Aktivitas') fetchActivityLogs()
+  }
+
+  function openRentalCreateDialog() {
+    setRentalEventForm({
+      event_name: '',
+      client_name: '',
+      event_location: '',
+      start_date: '',
+      end_date: '',
+      planned_return_date: '',
+      notes: '',
+      items: [{ product_id: '', quantity_reserved: '' }],
+    })
+    setRentalDialog({ type: 'create' })
+    setRentalAction('')
+    setError('')
+    setSuccess('')
+  }
+
+  function openRentalManageDialog(rentalEvent) {
+    setRentalDialog({ type: 'manage', event: rentalEvent })
+    setRentalAction('')
+    setRentalOutgoingQuantities({})
+    setRentalReturnQuantities({})
+    setError('')
+    setSuccess('')
+  }
+
+  function closeRentalDialog() {
+    if (saving) return
+    setRentalDialog(null)
+    setRentalAction('')
+    setRentalOutgoingQuantities({})
+    setRentalReturnQuantities({})
+    setError('')
+  }
+
+  function updateRentalEventForm(event) {
+    const { name, value } = event.target
+    setRentalEventForm((previous) => ({ ...previous, [name]: value }))
+  }
+
+  function updateRentalEventItem(index, field, value) {
+    setRentalEventForm((previous) => ({
+      ...previous,
+      items: previous.items.map((item, itemIndex) =>
+        itemIndex === index ? { ...item, [field]: value } : item
+      ),
+    }))
+  }
+
+  function addRentalEventItem() {
+    setRentalEventForm((previous) => ({
+      ...previous,
+      items: [...previous.items, { product_id: '', quantity_reserved: '' }],
+    }))
+  }
+
+  function removeRentalEventItem(index) {
+    setRentalEventForm((previous) => ({
+      ...previous,
+      items: previous.items.filter((_, itemIndex) => itemIndex !== index),
+    }))
+  }
+
+  async function handleCreateRentalEvent(event) {
+    event.preventDefault()
+    if (!canCreateTransactions || saving) return
+    setError('')
+    setSuccess('')
+
+    const { start_date, end_date, planned_return_date: plannedReturnDate } =
+      rentalEventForm
+    if (
+      !start_date ||
+      !end_date ||
+      !plannedReturnDate ||
+      end_date < start_date ||
+      plannedReturnDate < end_date
+    ) {
+      setError('Tanggal rencana pengembalian harus setelah atau sama dengan tanggal event, dan tanggal selesai tidak boleh sebelum tanggal mulai.')
+      return
+    }
+
+    if (!rentalEventForm.event_name.trim() || !rentalEventForm.client_name.trim()) {
+      setError('Nama event dan nama klien wajib diisi.')
+      return
+    }
+
+    const productIds = rentalEventForm.items.map((item) => item.product_id)
+    if (
+      rentalEventForm.items.length === 0 ||
+      productIds.some((productId) => !productId)
+    ) {
+      setError('Pilih minimal satu perlengkapan untuk event.')
+      return
+    }
+    if (new Set(productIds).size !== productIds.length) {
+      setError('Perlengkapan yang sama tidak boleh ditambahkan lebih dari sekali.')
+      return
+    }
+
+    const items = rentalEventForm.items.map((item) => ({
+      product_id: item.product_id,
+      quantity_reserved: Number(item.quantity_reserved),
+    }))
+    if (
+      items.some(
+        (item) =>
+          !Number.isFinite(item.quantity_reserved) ||
+          item.quantity_reserved <= 0
+      )
+    ) {
+      setError('Jumlah perlengkapan harus lebih dari 0.')
+      return
+    }
+
+    setSaving(true)
+    let createdEvent
+    try {
+      const { data, error: eventError } = await supabase
+        .from('rental_events')
+        .insert({
+          event_name: rentalEventForm.event_name.trim(),
+          client_name: rentalEventForm.client_name.trim(),
+          event_location: rentalEventForm.event_location.trim() || null,
+          start_date,
+          end_date,
+          planned_return_date: plannedReturnDate,
+          notes: rentalEventForm.notes.trim() || null,
+          created_by: user.id,
+        })
+        .select('id')
+        .single()
+
+      if (eventError) throw eventError
+      createdEvent = data
+
+      const { error: itemsError } = await supabase
+        .from('rental_event_items')
+        .insert(
+          items.map((item) => ({
+            event_id: createdEvent.id,
+            product_id: item.product_id,
+            quantity_reserved: item.quantity_reserved,
+          }))
+        )
+
+      if (itemsError) {
+        const { error: rollbackError } = await supabase
+          .from('rental_events')
+          .delete()
+          .eq('id', createdEvent.id)
+          .eq('status', 'pending')
+
+        if (rollbackError) {
+          throw new Error(
+            `Event ${createdEvent.id} sudah tersimpan, tetapi perlengkapan gagal disimpan (${itemsError.message}) dan pembatalan event sementara juga gagal (${rollbackError.message}).`
+          )
+        }
+        throw itemsError
+      }
+
+      setRentalDialog(null)
+      setSuccess(`Event "${rentalEventForm.event_name.trim()}" berhasil dibuat dengan status Pending.`)
+      const eventsLoaded = await fetchRentalEvents()
+      if (!eventsLoaded) {
+        setError('Event berhasil dibuat, tetapi daftar event gagal dimuat ulang.')
+      }
+    } catch (err) {
+      setError(`Gagal membuat event: ${err.message}`)
+      if (createdEvent) await fetchRentalEvents()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleConfirmRentalEvent(rentalEvent) {
+    if (!canCreateTransactions || saving || rentalEvent.status !== 'pending') {
+      return
+    }
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: confirmError } = await supabase.rpc(
+        'confirm_rental_event',
+        { p_event_id: rentalEvent.id }
+      )
+      if (confirmError) throw confirmError
+
+      setSuccess(`Reservasi "${rentalEvent.event_name}" berhasil dikonfirmasi.`)
+      setRentalDialog(null)
+      const eventsLoaded = await fetchRentalEvents()
+      if (!eventsLoaded) {
+        setError('Reservasi berhasil dikonfirmasi, tetapi daftar event gagal dimuat ulang.')
+      }
+    } catch (err) {
+      setError(`Gagal mengonfirmasi reservasi: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleProcessRentalOutgoing(event) {
+    event.preventDefault()
+    const rentalEvent = rentalDialog?.event
+    if (
+      !canCreateTransactions ||
+      saving ||
+      !rentalEvent ||
+      !['confirmed', 'ongoing'].includes(rentalEvent.status)
+    ) {
+      return
+    }
+
+    const allOutgoingItems = (rentalEvent.rental_event_items || []).map((item) => ({
+        rental_item_id: Number(item.id),
+        quantity: Number(rentalOutgoingQuantities[item.id] || 0),
+        remaining:
+          Number(item.quantity_reserved) - Number(item.quantity_out || 0),
+      }))
+    const outgoingItems = allOutgoingItems.filter((item) => item.quantity > 0)
+
+    if (
+      outgoingItems.length === 0 ||
+      allOutgoingItems.some(
+        (item) =>
+          !Number.isFinite(item.quantity) ||
+          item.quantity < 0 ||
+          item.quantity > item.remaining
+      )
+    ) {
+      setError('Masukkan jumlah barang keluar yang valid dan tidak melebihi sisa reservasi.')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: outgoingError } = await supabase.rpc(
+        'process_rental_event_outgoing',
+        {
+          p_event_id: rentalEvent.id,
+          p_items: outgoingItems.map(({ rental_item_id, quantity }) => ({
+            rental_item_id,
+            quantity,
+          })),
+        }
+      )
+      if (outgoingError) throw outgoingError
+
+      setSuccess(`Barang keluar untuk event "${rentalEvent.event_name}" berhasil dicatat.`)
+      setRentalDialog(null)
+      const [eventsLoaded, productsLoaded] = await Promise.all([
+        fetchRentalEvents(),
+        fetchProducts().then(() => true).catch((err) => {
+          setError(`Barang keluar tercatat, tetapi stok gagal dimuat ulang: ${err.message}`)
+          return false
+        }),
+      ])
+      if (!eventsLoaded) {
+        setError('Barang keluar tercatat, tetapi daftar event gagal dimuat ulang.')
+      } else if (!productsLoaded) {
+        setSuccess('')
+      }
+    } catch (err) {
+      setError(`Gagal mencatat barang keluar: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleProcessRentalReturn(event) {
+    event.preventDefault()
+    const rentalEvent = rentalDialog?.event
+    if (
+      !canCreateTransactions ||
+      saving ||
+      !rentalEvent ||
+      !['confirmed', 'ongoing'].includes(rentalEvent.status)
+    ) {
+      return
+    }
+
+    const allReturnItems = (rentalEvent.rental_event_items || []).map((item) => {
+      const values = rentalReturnQuantities[item.id] || {}
+      return {
+        rental_item_id: Number(item.id),
+        quantity_good: Number(values.quantity_good || 0),
+        quantity_damaged: Number(values.quantity_damaged || 0),
+        quantity_lost: Number(values.quantity_lost || 0),
+        notes: values.notes?.trim() || null,
+        remaining:
+          Number(item.quantity_out || 0) -
+          (item.rental_item_returns || []).reduce(
+            (total, returnedItem) =>
+              total +
+              Number(returnedItem.quantity_good || 0) +
+              Number(returnedItem.quantity_damaged || 0) +
+              Number(returnedItem.quantity_lost || 0),
+            0
+          ),
+      }
+    })
+    const returnItems = allReturnItems.filter(
+      (item) =>
+        item.quantity_good > 0 ||
+        item.quantity_damaged > 0 ||
+        item.quantity_lost > 0
+    )
+
+    if (
+      returnItems.length === 0 ||
+      allReturnItems.some((item) => {
+        const total =
+          item.quantity_good + item.quantity_damaged + item.quantity_lost
+        return (
+          !Number.isFinite(total) ||
+          item.quantity_good < 0 ||
+          item.quantity_damaged < 0 ||
+          item.quantity_lost < 0 ||
+          total > item.remaining
+        )
+      })
+    ) {
+      setError('Masukkan jumlah pengembalian yang valid dan tidak melebihi jumlah yang belum dipertanggungjawabkan.')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: returnError } = await supabase.rpc(
+        'process_rental_event_return',
+        {
+          p_event_id: rentalEvent.id,
+          p_items: returnItems.map(
+            ({
+              rental_item_id,
+              quantity_good,
+              quantity_damaged,
+              quantity_lost,
+              notes,
+            }) => ({
+              rental_item_id,
+              quantity_good,
+              quantity_damaged,
+              quantity_lost,
+              notes,
+            })
+          ),
+        }
+      )
+      if (returnError) throw returnError
+
+      setSuccess(`Pengembalian event "${rentalEvent.event_name}" berhasil dicatat.`)
+      setRentalDialog(null)
+      const [eventsLoaded, productsLoaded] = await Promise.all([
+        fetchRentalEvents(),
+        fetchProducts().then(() => true).catch((err) => {
+          setError(`Pengembalian tercatat, tetapi stok gagal dimuat ulang: ${err.message}`)
+          return false
+        }),
+      ])
+      if (!eventsLoaded) {
+        setError('Pengembalian tercatat, tetapi daftar event gagal dimuat ulang.')
+      } else if (!productsLoaded) {
+        setSuccess('')
+      }
+    } catch (err) {
+      setError(`Gagal mencatat pengembalian: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
   }
 
   function openAddModal() {
@@ -1131,6 +1674,7 @@ function App() {
                 <tr>
                   <th>Kode Transaksi</th>
                   <th>Tanggal</th>
+                  <th>Dibuat Oleh</th>
                   <th>Jenis</th>
                   <th>Barang</th>
                   <th>Jumlah</th>
@@ -1150,6 +1694,18 @@ function App() {
                         {transaction.transaction_code}
                       </td>
                       <td>{formatDate(transaction.transaction_date)}</td>
+                      <td>
+                        <div>{transaction.creator_profile?.full_name || 'Pengguna tidak diketahui'}</div>
+                        {transaction.creator_profile?.role && (
+                          <small>
+                            {transaction.creator_profile.role === 'admin'
+                              ? 'Admin'
+                              : transaction.creator_profile.role === 'staff'
+                                ? 'Staff'
+                                : 'Viewer'}
+                          </small>
+                        )}
+                      </td>
                       <td>
                         {typeNames[transaction.transaction_type] ||
                           transaction.transaction_type}
@@ -1206,6 +1762,147 @@ function App() {
                     </tr>
                   )
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    )
+  }
+
+  function renderActivityHistoryPage() {
+    const activityNames = {
+      product_created: 'Menambahkan barang',
+      product_updated: 'Mengubah data barang',
+      product_deactivated: 'Mengubah status barang',
+      product_deleted: 'Menghapus barang',
+      transaction_created: 'Membuat transaksi',
+      transaction_posted: 'Memposting transaksi',
+      transaction_cancelled: 'Membatalkan transaksi',
+      rental_created: 'Membuat event',
+      rental_updated: 'Mengubah data event',
+      rental_status_changed: 'Mengubah status event',
+      rental_item_added: 'Menambahkan barang ke event',
+      rental_item_updated: 'Mengubah jumlah barang event',
+      rental_item_deleted: 'Menghapus barang dari event',
+      rental_return_created: 'Mencatat pengembalian barang',
+      rental_return_updated: 'Mengubah data pengembalian',
+    }
+
+    const formatDateTime = (value) => {
+      if (!value) return '-'
+      return new Date(value).toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    }
+
+    const filteredActivityLogs = activityLogs.filter((item) => {
+      const keyword = activitySearch.trim().toLowerCase()
+      const searchableText = [
+        item.actor?.full_name,
+        item.actor?.role,
+        activityNames[item.event_name] || item.event_name,
+        item.description,
+        item.entity_type,
+        item.entity_id,
+      ].join(' ').toLowerCase()
+      const logDate = item.created_at ? item.created_at.slice(0, 10) : ''
+      const matchesSearch = !keyword || searchableText.includes(keyword)
+      const matchesType = activityTypeFilter === 'all' ||
+        (activityTypeFilter === 'product' && item.entity_type === 'product') ||
+        (activityTypeFilter === 'transaction' && item.entity_type === 'stock_transaction') ||
+        (activityTypeFilter === 'event' && ['rental_event', 'rental_event_item', 'rental_item_return'].includes(item.entity_type))
+      const matchesStartDate = !activityStartDate || (logDate && logDate >= activityStartDate)
+      const matchesEndDate = !activityEndDate || (logDate && logDate <= activityEndDate)
+      return matchesSearch && matchesType && matchesStartDate && matchesEndDate
+    })
+
+    function resetActivityFilters() {
+      setActivitySearch('')
+      setActivityTypeFilter('all')
+      setActivityStartDate('')
+      setActivityEndDate('')
+    }
+
+    return (
+      <section className="table-section">
+        <div className="section-heading">
+          <div>
+            <h2>Riwayat Aktivitas</h2>
+            <p>Catatan tindakan Admin dan Staff selama menggunakan sistem.</p>
+          </div>
+          <span className="data-count">{filteredActivityLogs.length} dari {activityLogs.length} aktivitas</span>
+        </div>
+
+        <div className="activity-filter-panel" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '18px', alignItems: 'end' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            Cari aktivitas / pengguna
+            <input type="search" value={activitySearch} onChange={(event) => setActivitySearch(event.target.value)} placeholder="Nama pengguna atau aktivitas..." />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            Jenis aktivitas
+            <select value={activityTypeFilter} onChange={(event) => setActivityTypeFilter(event.target.value)}>
+              <option value="all">Semua aktivitas</option>
+              <option value="product">Barang</option>
+              <option value="transaction">Transaksi stok</option>
+              <option value="event">Event & pengembalian</option>
+            </select>
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            Dari tanggal
+            <input type="date" value={activityStartDate} max={activityEndDate || undefined} onChange={(event) => setActivityStartDate(event.target.value)} />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            Sampai tanggal
+            <input type="date" value={activityEndDate} min={activityStartDate || undefined} onChange={(event) => setActivityEndDate(event.target.value)} />
+          </label>
+          <button type="button" className="secondary-button" onClick={resetActivityFilters}>Reset Filter</button>
+        </div>
+
+        {activityLogsLoading ? (
+          <p className="loading-text">Memuat riwayat aktivitas...</p>
+        ) : activityLogsError ? (
+          <div className="event-history-error" role="alert">
+            <p>{activityLogsError}</p>
+            <button type="button" className="secondary-button" onClick={fetchActivityLogs}>
+              Coba lagi
+            </button>
+          </div>
+        ) : activityLogs.length === 0 ? (
+          <p className="loading-text">Belum ada aktivitas Admin atau Staff yang tercatat.</p>
+        ) : filteredActivityLogs.length === 0 ? (
+          <p className="loading-text">Tidak ada aktivitas yang sesuai dengan filter.</p>
+        ) : (
+          <div className="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Pengguna</th>
+                  <th>Aktivitas</th>
+                  <th>Keterangan</th>
+                  <th>Jenis Data</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredActivityLogs.map((item) => (
+                  <tr key={item.id}>
+                    <td>{formatDateTime(item.created_at)}</td>
+                    <td>
+                      <div>{item.actor?.full_name || 'Pengguna tidak diketahui'}</div>
+                      <small>{item.actor?.role === 'admin' ? 'Admin' : 'Staff'}</small>
+                    </td>
+                    <td>{activityNames[item.event_name] || item.event_name}</td>
+                    <td>{item.event_name === 'transaction_posted'
+                      ? (item.description || '').replace('berhasil diproses', 'berhasil diposting') || '-'
+                      : item.description || '-'}</td>
+                    <td>{item.entity_type || '-'}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1606,6 +2303,7 @@ function App() {
     'Transaksi Stok': renderTransactionPage,
     'Riwayat Transaksi': renderHistoryPage,
     'Riwayat Event': renderEventHistoryPage,
+    'Riwayat Aktivitas': renderActivityHistoryPage,
     Laporan: renderReportPage,
   }
 
@@ -1968,21 +2666,75 @@ function App() {
                     aria-label="Cari barang di dashboard"
                   />
                 </label>
-                <button
-                  type="button"
-                  className="dashboard-alert"
-                  onClick={() => changePage('Data Barang')}
-                  aria-label="Buka daftar barang"
-                  title="Buka daftar barang"
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
-                    <path d="M10 21h4" />
-                  </svg>
-                  {(emptyStock > 0 || lowStock > 0) && (
-                    <span className="dashboard-alert-dot" />
+                <div className="dashboard-notification-wrap">
+                  <button
+                    type="button"
+                    className="dashboard-alert"
+                    onClick={toggleNotifications}
+                    aria-label="Buka notifikasi stok"
+                    aria-expanded={showNotifications}
+                    aria-haspopup="true"
+                    title="Notifikasi stok"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+                      <path d="M10 21h4" />
+                    </svg>
+                    {unreadNotificationItems.length > 0 && (
+                      <span className="dashboard-alert-dot" />
+                    )}
+                  </button>
+
+                  {showNotifications && (
+                    <div className="notification-dropdown" role="dialog" aria-label="Notifikasi stok">
+                      <div className="notification-heading">
+                        <div>
+                          <h3>Notifikasi Stok</h3>
+                          <p>{notificationItems.length} barang perlu diperhatikan · {unreadNotificationItems.length} belum dibaca</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="notification-close"
+                          onClick={() => setShowNotifications(false)}
+                          aria-label="Tutup notifikasi"
+                        >
+                          ×
+                        </button>
+                      </div>
+
+                      {notificationItems.length === 0 ? (
+                        <div className="notification-empty">
+                          <span>✓</span>
+                          <p>Semua stok barang dalam kondisi aman.</p>
+                        </div>
+                      ) : (
+                        <div className="notification-list">
+                          {notificationItems.map((product) => (
+                            <button
+                              type="button"
+                              className="notification-item"
+                              key={product.id}
+                              onClick={() => {
+                                setSearch(product.item_code || product.name || '')
+                                changePage('Data Barang')
+                              }}
+                            >
+                              <span className={`notification-status ${product.notificationType}`}>
+                                {product.notificationType === 'empty' ? '!' : '⚠'}
+                              </span>
+                              <span className="notification-item-content">
+                                <strong>{product.name}</strong>
+                                <small>{product.item_code} · Stok: {formatNumber(product.current_stock)} · Minimum: {formatNumber(product.minimum_stock)}</small>
+                                <em>{product.notificationType === 'empty' ? 'Stok habis' : 'Stok menipis'}</em>
+                              </span>
+                              <span className="notification-arrow">›</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   )}
-                </button>
+                </div>
               </>
             )}
             <button className="refresh-button" onClick={refreshData}>
