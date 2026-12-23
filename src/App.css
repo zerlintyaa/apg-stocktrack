@@ -2080,104 +2080,10 @@ tbody tr:hover {
   padding: 26px;
 }
 
-.event-timeline {
-  position: relative;
-  display: grid;
-  gap: 14px;
-  margin: 0;
-  padding: 8px 0 0;
-  list-style: none;
-}
-
-.event-timeline::before {
-  position: absolute;
-  top: 28px;
-  bottom: 28px;
-  left: 20px;
-  width: 2px;
-  background: #e8eaf3;
-  content: '';
-}
-
-.event-timeline-item {
-  position: relative;
-  display: grid;
-  grid-template-columns: 42px minmax(0, 1fr);
-  align-items: start;
-  gap: 14px;
-}
-
-.event-marker {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  border: 4px solid #ffffff;
-  border-radius: 15px;
-  background: #eee9ff;
-  color: #6d58b7;
-  font-size: 17px;
-  font-weight: 700;
-  box-shadow: 0 2px 8px rgba(41, 54, 91, 0.1);
-}
-
-.event-marker.transaction-event {
-  background: #e5f6fc;
-  color: #1687b1;
-}
-
-.event-log-card {
-  min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid #e8edf2;
-  border-radius: 14px;
-  background: #ffffff;
-  box-shadow: 0 3px 10px rgba(35, 54, 79, 0.035);
-}
-
-.event-log-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.event-log-heading h3 {
-  margin: 0;
-  color: #273448;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.event-log-heading time {
-  flex: 0 0 auto;
-  color: #8a96a5;
-  font-size: 11px;
-}
-
-.event-log-description {
-  margin: 8px 0 11px;
-  color: #596779;
-  font-size: 12px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.event-log-user {
+.event-heading-actions {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin: 0;
-  color: #68778b;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.event-log-user span {
-  color: #39a77b;
-  font-size: 9px;
+  gap: 12px;
 }
 
 .event-history-state {
@@ -2243,6 +2149,215 @@ tbody tr:hover {
   line-height: 1.5;
 }
 
+.rental-event-table {
+  min-width: 850px;
+}
+
+.rental-event-name {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.rental-status-pending {
+  color: #8d7200;
+  background: #fff8df;
+}
+
+.rental-status-confirmed {
+  color: #176f98;
+  background: #e8f6fc;
+}
+
+.rental-status-ongoing {
+  color: #6845a5;
+  background: #f0eaff;
+}
+
+.rental-status-completed {
+  color: #39812c;
+  background: #eff8e9;
+}
+
+.rental-status-cancelled {
+  color: #c52f3a;
+  background: #fff0f0;
+}
+
+.rental-event-modal {
+  max-width: 900px;
+}
+
+.rental-form,
+.rental-action-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rental-form label,
+.rental-action-form label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+  color: #4b5867;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rental-form input,
+.rental-form select,
+.rental-form textarea,
+.rental-action-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  outline: none;
+  color: var(--text-primary);
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.rental-form input:focus,
+.rental-form select:focus,
+.rental-form textarea:focus,
+.rental-action-form input:focus {
+  border-color: var(--apg-blue);
+  box-shadow: 0 0 0 3px rgba(21, 150, 200, 0.12);
+}
+
+.rental-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.rental-items-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.rental-items-heading h3,
+.rental-action-form h3 {
+  margin: 0 0 5px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.rental-items-heading p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.rental-item-list {
+  display: grid;
+  gap: 10px;
+}
+
+.rental-item-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px auto;
+  align-items: end;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: #fbfcfe;
+}
+
+.rental-remove-item {
+  min-height: 39px;
+}
+
+.rental-event-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.rental-event-details > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 11px;
+  background: #f8fbfd;
+  overflow-wrap: anywhere;
+}
+
+.rental-event-details span,
+.rental-quantity-hint {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.rental-event-details strong {
+  color: #4b5867;
+  font-size: 12px;
+}
+
+.rental-workflow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.secondary-button.selected {
+  border-color: var(--apg-blue);
+  background: #eff8fc;
+  color: var(--apg-blue-dark);
+}
+
+.rental-action-form {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 13px;
+  background: #fbfcfe;
+}
+
+.rental-action-form .modal-actions {
+  margin-top: 4px;
+}
+
+.rental-return-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 11px;
+  background: #ffffff;
+}
+
+.rental-return-item > strong {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.rental-return-quantities {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rental-quantity-hint {
+  display: block;
+  margin-top: -3px;
+}
+
 @media (max-width: 640px) {
   .history-actions {
     min-width: 0;
@@ -2263,10 +2378,12 @@ tbody tr:hover {
   }
 
   .event-history-section { padding: 19px 14px; }
-  .event-timeline-item { grid-template-columns: 34px minmax(0, 1fr); gap: 9px; }
-  .event-timeline::before { left: 16px; }
-  .event-marker { width: 34px; height: 34px; border-radius: 12px; }
-  .event-log-card { padding: 13px; }
-  .event-log-heading { align-items: flex-start; flex-direction: column; gap: 5px; }
   .event-history-error { align-items: flex-start; flex-direction: column; }
+  .event-heading-actions { align-items: flex-end; flex-direction: column; gap: 8px; }
+  .rental-form-grid,
+  .rental-event-details { grid-template-columns: minmax(0, 1fr); }
+  .rental-item-entry { grid-template-columns: minmax(0, 1fr); }
+  .rental-return-quantities { grid-template-columns: minmax(0, 1fr); }
+  .rental-workflow-actions { flex-direction: column; }
+  .rental-workflow-actions button { width: 100%; }
 }

@@ -24,27 +24,12 @@ const formatDate = (value) => {
   })
 }
 
-const formatDateTime = (value) => {
-  if (!value) return '-'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '-'
-
-  return date.toLocaleString('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
-
-const eventTypeNames = {
-  product_created: 'Barang Ditambahkan',
-  product_updated: 'Barang Diperbarui',
-  product_deactivated: 'Barang Dinonaktifkan',
-  transaction_created: 'Transaksi Dibuat',
-  transaction_posted: 'Transaksi Diposting',
-  transaction_cancelled: 'Transaksi Dibatalkan',
+const rentalEventStatuses = {
+  pending: 'Pending',
+  confirmed: 'Confirmed',
+  ongoing: 'Ongoing',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
 }
 
 function App() {
@@ -68,9 +53,6 @@ function App() {
   const [authNotice, setAuthNotice] = useState('')
   const [products, setProducts] = useState([])
   const [transactions, setTransactions] = useState([])
-  const [eventLogs, setEventLogs] = useState([])
-  const [eventLogsLoading, setEventLogsLoading] = useState(false)
-  const [eventLogsError, setEventLogsError] = useState('')
   const [activityLogs, setActivityLogs] = useState([])
   const [activityLogsLoading, setActivityLogsLoading] = useState(false)
   const [activityLogsError, setActivityLogsError] = useState('')
@@ -228,73 +210,57 @@ function App() {
     }
   }
 
-  async function fetchEventLogs() {
-    setEventLogsLoading(true)
-    setEventLogsError('')
-
+  async function fetchRentalEvents() {
+    setRentalEventsLoading(true)
+    setRentalEventsError('')
     try {
       const { data, error } = await supabase
-        .from('event_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
+        .from('rental_events')
+        .select(`
+          id,
+          event_name,
+          client_name,
+          event_location,
+          start_date,
+          end_date,
+          planned_return_date,
+          status,
+          notes,
+          created_at,
+          rental_event_items (
+            id,
+            event_id,
+            product_id,
+            quantity_reserved,
+            quantity_out,
+            products (
+              id,
+              item_code,
+              name,
+              unit
+            ),
+            rental_item_returns (
+              id,
+              rental_item_id,
+              quantity_good,
+              quantity_damaged,
+              quantity_lost,
+              notes,
+              returned_at
+            )
+          )
+        `)
+        .order('start_date', { ascending: false })
 
       if (error) throw error
-
-      const logs = data || []
-      const userIdsNeedingNames = [
-        ...new Set(
-          logs
-            .filter(
-              (log) =>
-                !(
-                  log.user_name ||
-                  log.full_name ||
-                  log.actor_name ||
-                  log.username
-                ) &&
-                (log.user_id || log.actor_id || log.created_by)
-            )
-            .map((log) => log.user_id || log.actor_id || log.created_by)
-        ),
-      ]
-
-      let profileNames = new Map()
-      if (userIdsNeedingNames.length > 0) {
-        const { data: profiles, error: profileNamesError } = await supabase
-          .from('profiles')
-          .select('user_id, full_name')
-          .in('user_id', userIdsNeedingNames)
-
-        if (profileNamesError) throw profileNamesError
-        profileNames = new Map(
-          (profiles || []).map((item) => [item.user_id, item.full_name])
-        )
-      }
-
-      setEventLogs(
-        logs.map((log) => {
-          const timestamp =
-            log.created_at || log.event_time || log.timestamp
-
-          return {
-            ...log,
-            displayUserName:
-              log.user_name ||
-              log.full_name ||
-              log.actor_name ||
-              log.username ||
-              profileNames.get(log.user_id || log.actor_id || log.created_by) ||
-              log.user_email ||
-              'Nama pengguna tidak tersedia',
-            displayTimestamp: formatDateTime(timestamp),
-          }
-        })
-      )
+      setRentalEvents(data || [])
+      return true
     } catch (err) {
-      setEventLogsError(`Gagal memuat riwayat event: ${err.message}`)
-      setEventLogs([])
+      setRentalEventsError(`Gagal memuat daftar event: ${err.message}`)
+      setRentalEvents([])
+      return false
     } finally {
-      setEventLogsLoading(false)
+      setRentalEventsLoading(false)
     }
   }
 
@@ -305,7 +271,16 @@ function App() {
     }
 
     if (activePage === 'Riwayat Event') {
-      await fetchEventLogs()
+      const results = await Promise.all([
+        fetchRentalEvents(),
+        fetchProducts().catch((err) => {
+          setError(`Gagal memuat data perlengkapan: ${err.message}`)
+          return false
+        }),
+      ])
+      if (results[0] && results[1] !== false) {
+        setSuccess('Daftar event dan data perlengkapan berhasil diperbarui.')
+      }
       return
     }
 
@@ -369,8 +344,8 @@ function App() {
         setProfileLoading(false)
         setProducts([])
         setTransactions([])
-        setEventLogs([])
-        setEventLogsError('')
+        setRentalEvents([])
+        setRentalEventsError('')
         setLoading(false)
         setProfileLoading(false)
         return
@@ -622,7 +597,7 @@ function App() {
     setError('')
     setSuccess('')
     closeModal()
-    if (page === 'Riwayat Event') fetchEventLogs()
+    if (page === 'Riwayat Event') fetchRentalEvents()
     if (page === 'Riwayat Aktivitas') fetchActivityLogs()
   }
 
@@ -1198,6 +1173,39 @@ function App() {
       await fetchProducts()
     } catch (err) {
       setError(`Gagal mengubah status barang: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // HAPUS BARANG SECARA PERMANEN
+  async function handleDeleteProduct() {
+    if (!isAdmin || !selectedProduct || saving) return
+
+    const confirmed = window.confirm(
+      `Apakah kamu yakin ingin menghapus barang "${selectedProduct.name}" (${selectedProduct.item_code}) secara permanen?\n\nData yang sudah dihapus tidak dapat dikembalikan.`
+    )
+
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      const { error: deleteError } = await supabase.rpc('delete_product', {
+        p_product_id: selectedProduct.id,
+      })
+
+      if (deleteError) throw deleteError
+
+      const deletedProductName = selectedProduct.name
+
+      closeModal()
+      setSuccess(`Barang "${deletedProductName}" berhasil dihapus secara permanen.`)
+      await fetchProducts()
+    } catch (err) {
+      setError(`Gagal menghapus barang: ${err.message}`)
     } finally {
       setSaving(false)
     }
@@ -1916,87 +1924,90 @@ function App() {
       <section className="table-section event-history-section">
         <div className="section-heading">
           <div>
-            <h2>Riwayat Event</h2>
-            <p>Aktivitas terbaru yang tercatat di APG StockTrack.</p>
+            <h2>Daftar Event</h2>
+            <p>Kelola reservasi perlengkapan, barang keluar, dan pengembalian event.</p>
           </div>
-          <span className="data-count">{eventLogs.length} aktivitas</span>
+          <div className="event-heading-actions">
+            <span className="data-count">{rentalEvents.length} event</span>
+            {canCreateTransactions && (
+              <button
+                type="button"
+                className="primary-button"
+                onClick={openRentalCreateDialog}
+              >
+                + Tambah Event
+              </button>
+            )}
+          </div>
         </div>
 
-        {eventLogsLoading ? (
+        {rentalEventsLoading ? (
           <div className="event-history-state" role="status">
             <span className="event-loading-indicator" aria-hidden="true" />
-            <p>Memuat riwayat event...</p>
+            <p>Memuat daftar event...</p>
           </div>
-        ) : eventLogsError ? (
+        ) : rentalEventsError ? (
           <div className="event-history-error" role="alert">
-            <p>{eventLogsError}</p>
+            <p>{rentalEventsError}</p>
             <button
               type="button"
               className="secondary-button"
-              onClick={fetchEventLogs}
+              onClick={fetchRentalEvents}
             >
               Coba lagi
             </button>
           </div>
-        ) : eventLogs.length === 0 ? (
+        ) : rentalEvents.length === 0 ? (
           <div className="event-history-state">
             <span className="event-empty-icon" aria-hidden="true">◷</span>
-            <h3>Belum ada aktivitas</h3>
-            <p>Event yang tercatat akan muncul di halaman ini.</p>
+            <h3>Belum ada event</h3>
+            <p>Event yang dibuat akan muncul di halaman ini.</p>
           </div>
         ) : (
-          <ol className="event-timeline">
-            {eventLogs.map((eventLog) => {
-              const eventType =
-                eventLog.event_type ||
-                eventLog.activity_type ||
-                eventLog.action ||
-                eventLog.event_name ||
-                'event'
-              const activityName =
-                eventLog.activity_name ||
-                eventTypeNames[eventType] ||
-                String(eventType).replace(/_/g, ' ')
-              const rawDescription =
-                eventLog.description ?? eventLog.details ?? eventLog.message
-              const description =
-                typeof rawDescription === 'string'
-                  ? rawDescription
-                  : rawDescription
-                    ? JSON.stringify(rawDescription)
-                    : 'Deskripsi tidak tersedia.'
-              const timestamp =
-                eventLog.created_at || eventLog.event_time || eventLog.timestamp
-
-              return (
-                <li className="event-timeline-item" key={eventLog.id}>
-                  <span
-                    className={`event-marker ${
-                      String(eventType).startsWith('transaction')
-                        ? 'transaction-event'
-                        : 'product-event'
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {String(eventType).startsWith('transaction') ? '⇄' : '▦'}
-                  </span>
-                  <article className="event-log-card">
-                    <div className="event-log-heading">
-                      <h3>{activityName}</h3>
-                      <time dateTime={timestamp || undefined}>
-                        {eventLog.displayTimestamp}
-                      </time>
-                    </div>
-                    <p className="event-log-description">{description}</p>
-                    <p className="event-log-user">
-                      <span aria-hidden="true">●</span>
-                      {eventLog.displayUserName}
-                    </p>
-                  </article>
-                </li>
-              )
-            })}
-          </ol>
+          <div className="table-wrapper">
+            <table className="rental-event-table">
+              <thead>
+                <tr>
+                  <th>Nama Event</th>
+                  <th>Nama Klien</th>
+                  <th>Tanggal Event</th>
+                  <th>Lokasi</th>
+                  <th>Rencana Pengembalian</th>
+                  <th>Status</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rentalEvents.map((rentalEvent) => (
+                  <tr key={rentalEvent.id}>
+                    <td className="rental-event-name">{rentalEvent.event_name}</td>
+                    <td>{rentalEvent.client_name}</td>
+                    <td>
+                      {formatDate(rentalEvent.start_date)}
+                      {rentalEvent.end_date !== rentalEvent.start_date &&
+                        ` – ${formatDate(rentalEvent.end_date)}`}
+                    </td>
+                    <td>{rentalEvent.event_location || '-'}</td>
+                    <td>{formatDate(rentalEvent.planned_return_date)}</td>
+                    <td>
+                      <span className={`status-badge rental-status-${rentalEvent.status}`}>
+                        {rentalEventStatuses[rentalEvent.status] || rentalEvent.status}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="secondary-button history-action-button"
+                        onClick={() => openRentalManageDialog(rentalEvent)}
+                      >
+                        Detail{canCreateTransactions ? ' / Kelola' : ''}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     )
@@ -2195,6 +2206,19 @@ function App() {
                           ? 'Aktifkan Kembali'
                           : 'Nonaktifkan Barang'}
                     </button>
+
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={handleDeleteProduct}
+                      disabled={saving}
+                      style={{
+                        color: '#dc2626',
+                        borderColor: '#fecaca',
+                      }}
+                    >
+                      {saving ? 'Memproses...' : 'Hapus Barang'}
+                    </button>
                   </>
                 )}
 
@@ -2293,6 +2317,482 @@ function App() {
             </form>
           )}
         </div>
+      </div>
+    )
+  }
+
+  function renderRentalDialog() {
+    if (!rentalDialog) return null
+
+    const isCreating = rentalDialog.type === 'create'
+    const rentalEvent = rentalDialog.event
+    const rentalItems = rentalEvent?.rental_event_items || []
+    const editableStatus =
+      rentalEvent && ['confirmed', 'ongoing'].includes(rentalEvent.status)
+
+    return (
+      <div
+        className="modal-overlay"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) closeRentalDialog()
+        }}
+      >
+        <section
+          className="product-modal rental-event-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rental-event-dialog-title"
+        >
+          <div className="modal-header">
+            <div>
+              <h2 id="rental-event-dialog-title">
+                {isCreating ? 'Tambah Event' : rentalEvent.event_name}
+              </h2>
+              <p>
+                {isCreating
+                  ? 'Isi data event, klien, dan perlengkapan yang disewa.'
+                  : `${rentalEvent.client_name} · ${rentalEventStatuses[rentalEvent.status] || rentalEvent.status}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="modal-close"
+              onClick={closeRentalDialog}
+              aria-label="Tutup dialog event"
+              disabled={saving}
+            >
+              ×
+            </button>
+          </div>
+
+          {error && (
+            <div className="error-message" role="alert">
+              {error}
+            </div>
+          )}
+
+          {isCreating ? (
+            <form className="rental-form" onSubmit={handleCreateRentalEvent}>
+              <div className="rental-form-grid">
+                <label>
+                  Nama Event
+                  <input
+                    name="event_name"
+                    value={rentalEventForm.event_name}
+                    onChange={updateRentalEventForm}
+                    required
+                  />
+                </label>
+                <label>
+                  Nama Klien
+                  <input
+                    name="client_name"
+                    value={rentalEventForm.client_name}
+                    onChange={updateRentalEventForm}
+                    required
+                  />
+                </label>
+                <label>
+                  Tanggal Mulai
+                  <input
+                    type="date"
+                    name="start_date"
+                    value={rentalEventForm.start_date}
+                    onChange={updateRentalEventForm}
+                    required
+                  />
+                </label>
+                <label>
+                  Tanggal Selesai
+                  <input
+                    type="date"
+                    name="end_date"
+                    min={rentalEventForm.start_date}
+                    value={rentalEventForm.end_date}
+                    onChange={updateRentalEventForm}
+                    required
+                  />
+                </label>
+                <label>
+                  Rencana Pengembalian
+                  <input
+                    type="date"
+                    name="planned_return_date"
+                    min={rentalEventForm.end_date || rentalEventForm.start_date}
+                    value={rentalEventForm.planned_return_date}
+                    onChange={updateRentalEventForm}
+                    required
+                  />
+                </label>
+                <label>
+                  Lokasi Event
+                  <input
+                    name="event_location"
+                    value={rentalEventForm.event_location}
+                    onChange={updateRentalEventForm}
+                    placeholder="Opsional"
+                  />
+                </label>
+              </div>
+
+              <div className="rental-items-heading">
+                <div>
+                  <h3>Perlengkapan</h3>
+                  <p>Pilih barang berbeda untuk setiap baris.</p>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={addRentalEventItem}
+                >
+                  + Tambah Barang
+                </button>
+              </div>
+              <div className="rental-item-list">
+                {rentalEventForm.items.map((item, index) => {
+                  const selectedByOtherRows = rentalEventForm.items
+                    .filter((_, itemIndex) => itemIndex !== index)
+                    .map((rentalItem) => rentalItem.product_id)
+                  const availableProducts = activeProducts.filter(
+                    (product) =>
+                      !selectedByOtherRows.includes(String(product.id)) ||
+                      String(product.id) === item.product_id
+                  )
+
+                  return (
+                    <div className="rental-item-entry" key={`rental-item-${index}`}>
+                      <label>
+                        Perlengkapan
+                        <select
+                          value={item.product_id}
+                          onChange={(event) =>
+                            updateRentalEventItem(index, 'product_id', event.target.value)
+                          }
+                          required
+                        >
+                          <option value="">-- Pilih barang --</option>
+                          {availableProducts.map((product) => (
+                            <option key={product.id} value={product.id}>
+                              {product.item_code} - {product.name} (Stok: {formatNumber(product.current_stock)} {product.unit || ''})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Jumlah Disewa
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={item.quantity_reserved}
+                          onChange={(event) =>
+                            updateRentalEventItem(index, 'quantity_reserved', event.target.value)
+                          }
+                          required
+                        />
+                      </label>
+                      {rentalEventForm.items.length > 1 && (
+                        <button
+                          type="button"
+                          className="danger-button rental-remove-item"
+                          onClick={() => removeRentalEventItem(index)}
+                          aria-label={`Hapus perlengkapan nomor ${index + 1}`}
+                        >
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+
+              <label>
+                Catatan
+                <textarea
+                  name="notes"
+                  rows="3"
+                  value={rentalEventForm.notes}
+                  onChange={updateRentalEventForm}
+                  placeholder="Catatan tambahan (opsional)"
+                />
+              </label>
+
+              <p className="form-note">
+                Event akan dibuat dengan status Pending. Ketersediaan stok dan
+                bentrok reservasi diperiksa saat reservasi dikonfirmasi.
+              </p>
+              <div className="modal-actions">
+                <button type="submit" className="primary-button" disabled={saving}>
+                  {saving ? 'Menyimpan...' : 'Simpan Event'}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={closeRentalDialog}
+                  disabled={saving}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="rental-event-details">
+                <div>
+                  <span>Nama Klien</span>
+                  <strong>{rentalEvent.client_name}</strong>
+                </div>
+                <div>
+                  <span>Tanggal Event</span>
+                  <strong>
+                    {formatDate(rentalEvent.start_date)} – {formatDate(rentalEvent.end_date)}
+                  </strong>
+                </div>
+                <div>
+                  <span>Lokasi</span>
+                  <strong>{rentalEvent.event_location || '-'}</strong>
+                </div>
+                <div>
+                  <span>Rencana Pengembalian</span>
+                  <strong>{formatDate(rentalEvent.planned_return_date)}</strong>
+                </div>
+                {rentalEvent.notes && (
+                  <div>
+                    <span>Catatan</span>
+                    <strong>{rentalEvent.notes}</strong>
+                  </div>
+                )}
+              </div>
+
+              <h3 className="transaction-items-heading">Perlengkapan Event</h3>
+              <div className="table-wrapper transaction-detail-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Barang</th>
+                      <th>Disewa</th>
+                      <th>Keluar</th>
+                      <th>Belum Dipertanggungjawabkan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rentalItems.map((item) => {
+                      const returnedQuantity = (item.rental_item_returns || []).reduce(
+                        (total, returnedItem) =>
+                          total +
+                          Number(returnedItem.quantity_good || 0) +
+                          Number(returnedItem.quantity_damaged || 0) +
+                          Number(returnedItem.quantity_lost || 0),
+                        0
+                      )
+                      const remainingToReturn =
+                        Number(item.quantity_out || 0) - returnedQuantity
+
+                      return (
+                        <tr key={item.id}>
+                          <td>
+                            {item.products?.item_code || '-'} - {item.products?.name || 'Barang'}
+                          </td>
+                          <td>{formatNumber(item.quantity_reserved)} {item.products?.unit || ''}</td>
+                          <td>{formatNumber(item.quantity_out)} {item.products?.unit || ''}</td>
+                          <td>{formatNumber(Math.max(0, remainingToReturn))} {item.products?.unit || ''}</td>
+                        </tr>
+                      )
+                    })}
+                    {rentalItems.length === 0 && (
+                      <tr><td colSpan="4">Belum ada perlengkapan pada event ini.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {canCreateTransactions && rentalEvent.status === 'pending' && (
+                <div className="rental-workflow-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => handleConfirmRentalEvent(rentalEvent)}
+                    disabled={saving}
+                  >
+                    {saving ? 'Memproses...' : 'Konfirmasi Reservasi'}
+                  </button>
+                </div>
+              )}
+
+              {canCreateTransactions && editableStatus && (
+                <div className="rental-workflow-actions">
+                  <button
+                    type="button"
+                    className={`secondary-button ${rentalAction === 'outgoing' ? 'selected' : ''}`}
+                    onClick={() => {
+                      setRentalAction(rentalAction === 'outgoing' ? '' : 'outgoing')
+                      setError('')
+                    }}
+                  >
+                    Catat Barang Keluar
+                  </button>
+                  <button
+                    type="button"
+                    className={`secondary-button ${rentalAction === 'return' ? 'selected' : ''}`}
+                    onClick={() => {
+                      setRentalAction(rentalAction === 'return' ? '' : 'return')
+                      setError('')
+                    }}
+                  >
+                    Catat Pengembalian
+                  </button>
+                </div>
+              )}
+
+              {canCreateTransactions && editableStatus && rentalAction === 'outgoing' && (
+                <form className="rental-action-form" onSubmit={handleProcessRentalOutgoing}>
+                  <h3>Jumlah Aktual Barang Keluar</h3>
+                  {rentalItems.map((item) => {
+                    const remaining =
+                      Number(item.quantity_reserved) - Number(item.quantity_out || 0)
+                    if (remaining <= 0) return null
+                    return (
+                      <label key={item.id}>
+                        {item.products?.name || item.products?.item_code || 'Barang'}
+                        <span className="rental-quantity-hint">
+                          Sisa reservasi: {formatNumber(remaining)} {item.products?.unit || ''}
+                        </span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={remaining}
+                          step="0.01"
+                          value={rentalOutgoingQuantities[item.id] ?? ''}
+                          onChange={(event) =>
+                            setRentalOutgoingQuantities((previous) => ({
+                              ...previous,
+                              [item.id]: event.target.value,
+                            }))
+                          }
+                          placeholder="0 jika tidak keluar"
+                        />
+                      </label>
+                    )
+                  })}
+                  <div className="modal-actions">
+                    <button type="submit" className="primary-button" disabled={saving}>
+                      {saving ? 'Menyimpan...' : 'Simpan Barang Keluar'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => setRentalAction('')}
+                      disabled={saving}
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {canCreateTransactions && editableStatus && rentalAction === 'return' && (
+                <form className="rental-action-form" onSubmit={handleProcessRentalReturn}>
+                  <h3>Jumlah Barang Kembali</h3>
+                  {rentalItems.map((item) => {
+                    const alreadyReturned = (item.rental_item_returns || []).reduce(
+                      (total, returnedItem) =>
+                        total +
+                        Number(returnedItem.quantity_good || 0) +
+                        Number(returnedItem.quantity_damaged || 0) +
+                        Number(returnedItem.quantity_lost || 0),
+                      0
+                    )
+                    const remaining = Number(item.quantity_out || 0) - alreadyReturned
+                    if (remaining <= 0) return null
+                    const values = rentalReturnQuantities[item.id] || {}
+                    return (
+                      <div className="rental-return-item" key={item.id}>
+                        <strong>{item.products?.name || item.products?.item_code || 'Barang'}</strong>
+                        <span className="rental-quantity-hint">
+                          Belum dipertanggungjawabkan: {formatNumber(remaining)} {item.products?.unit || ''}
+                        </span>
+                        <div className="rental-return-quantities">
+                          {[
+                            ['quantity_good', 'Baik'],
+                            ['quantity_damaged', 'Rusak'],
+                            ['quantity_lost', 'Hilang'],
+                          ].map(([field, label]) => (
+                            <label key={field}>
+                              {label}
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={values[field] ?? ''}
+                                onChange={(event) =>
+                                  setRentalReturnQuantities((previous) => ({
+                                    ...previous,
+                                    [item.id]: {
+                                      ...previous[item.id],
+                                      [field]: event.target.value,
+                                    },
+                                  }))
+                                }
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <label>
+                          Catatan pengembalian
+                          <input
+                            value={values.notes ?? ''}
+                            onChange={(event) =>
+                              setRentalReturnQuantities((previous) => ({
+                                ...previous,
+                                [item.id]: {
+                                  ...previous[item.id],
+                                  notes: event.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Opsional"
+                          />
+                        </label>
+                        <small className="rental-quantity-hint">
+                          Total jumlah baik, rusak, dan hilang tidak boleh melebihi {formatNumber(remaining)}.
+                        </small>
+                      </div>
+                    )
+                  })}
+                  <p className="form-note">
+                    Hanya barang dengan kondisi baik yang menambah stok. Event
+                    selesai saat seluruh barang keluar sudah dipertanggungjawabkan.
+                  </p>
+                  <div className="modal-actions">
+                    <button type="submit" className="primary-button" disabled={saving}>
+                      {saving ? 'Menyimpan...' : 'Simpan Pengembalian'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => setRentalAction('')}
+                      disabled={saving}
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={closeRentalDialog}
+                  disabled={saving}
+                >
+                  Tutup
+                </button>
+              </div>
+            </>
+          )}
+        </section>
       </div>
     )
   }
@@ -2743,7 +3243,7 @@ function App() {
           </div>
         </header>
 
-        {error && modalType !== 'detail' && (
+        {error && modalType !== 'detail' && !rentalDialog && (
           <div className="error-message" role="alert">
             {error}
           </div>
@@ -2763,6 +3263,7 @@ function App() {
       </main>
 
       {renderModal()}
+      {renderRentalDialog()}
 
       {selectedHistoryTransaction && (
         <div
