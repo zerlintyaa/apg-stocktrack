@@ -2040,8 +2040,27 @@ function App() {
       (item) => item.status === 'posted'
     ).length
 
+    const reportPrintDate = formatDate(new Date())
+
     return (
-      <section className="table-section">
+      <section className="table-section report-page">
+        <div className="report-print-header">
+          <img
+            src="/apg-logo.jpeg"
+            alt="Logo PT. Anugrah Persada Gemilang"
+            className="report-print-logo"
+          />
+          <div className="report-print-company">
+            <h1>PT. ANUGRAH PERSADA GEMILANG</h1>
+            <p>Your Choice Our Promise &amp; Realize</p>
+          </div>
+        </div>
+
+        <div className="report-print-title">
+          <h2>LAPORAN PERSEDIAAN BARANG</h2>
+          <p>Tanggal cetak: {reportPrintDate}</p>
+        </div>
+
         <div className="section-heading">
           <div>
             <h2>Laporan Stok</h2>
@@ -2093,6 +2112,11 @@ function App() {
           <h2>Rekap Persediaan Barang</h2>
         </div>
         {renderProductTable(products)}
+
+        <div className="report-print-footer">
+          <span>APG StockTrack · PT. Anugrah Persada Gemilang</span>
+          <span>Dokumen laporan persediaan</span>
+        </div>
       </section>
     )
   }
