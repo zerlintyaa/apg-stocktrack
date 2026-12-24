@@ -4,7 +4,6 @@ import './App.css'
 
 const menuItems = [
   { name: 'Dashboard', label: 'Dashboard', icon: '▦' },
-  { name: 'Transaksi Stok', label: 'Transaksi Stok', icon: '⇄' },
   { name: 'Data Barang', label: 'Data Barang', icon: '⬡' },
   { name: 'Riwayat Event', label: 'Daftar Event', icon: '▣' },
   { name: 'Riwayat Transaksi', label: 'Riwayat Transaksi', icon: '↓' },
@@ -23,6 +22,39 @@ const formatDate = (value) => {
     month: 'long',
     year: 'numeric',
   })
+}
+
+function getRentalEventNameFromOutgoingTransaction(transaction) {
+  if (!/^EVT-OUT-/i.test(String(transaction?.transaction_code || ''))) {
+    return null
+  }
+
+  const note = String(transaction.notes || '')
+  const match = note.match(/\bevent\b\s*[:#=-]?\s*(.+)$/i)
+  return match?.[1]?.trim().replace(/^[\s:;,#=-]+/, '') || null
+}
+
+function isCancelledRentalEventTransaction(transaction, eventName) {
+  if (
+    transaction.status !== 'cancelled' ||
+    !/^EVT-OUT-/i.test(String(transaction.transaction_code || ''))
+  ) {
+    return false
+  }
+
+  const normalize = (value) =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+  const normalizedNote = normalize(transaction.notes)
+  const normalizedEventName = normalize(eventName)
+  return Boolean(
+    normalizedEventName &&
+      normalizedNote.includes(`event ${normalizedEventName}`)
+  )
 }
 
 function getStoredReadNotificationKeys(userId) {
@@ -135,8 +167,16 @@ function App() {
     formatDate(new Date())
   )
   const [transactionProduct, setTransactionProduct] = useState('')
+  const [transactionProductMode, setTransactionProductMode] = useState('new')
   const [transactionQuantity, setTransactionQuantity] = useState('')
   const [transactionNotes, setTransactionNotes] = useState('')
+  const [newTransactionProduct, setNewTransactionProduct] = useState({
+    item_code: '',
+    name: '',
+    unit: '',
+    minimum_stock: '',
+  })
+  const [showTransactionDialog, setShowTransactionDialog] = useState(false)
 
   async function fetchProducts() {
     const { data, error } = await supabase
@@ -406,7 +446,7 @@ function App() {
 
       const { data, error: profileError } = await supabase
         .from('profiles')
-        .select('user_id, full_name, role, must_change_password, approval_status')
+        .select('user_id, full_name, role, must_change_password')
         .eq('user_id', sessionUserId)
         .maybeSingle()
 
@@ -415,29 +455,6 @@ function App() {
       if (profileError) {
         setProfile(null)
         setAuthError(`Gagal membaca profil akun: ${profileError.message}`)
-        setLoading(false)
-        setProfileLoading(false)
-        return
-      }
-
-      if (data?.approval_status === 'pending') {
-        setProfile(null)
-        setProducts([])
-        setTransactions([])
-        setAuthNotice('Email berhasil diverifikasi. Akun kamu sedang menunggu persetujuan Admin.')
-        setAuthError('')
-        await supabase.auth.signOut()
-        setLoading(false)
-        setProfileLoading(false)
-        return
-      }
-
-      if (data?.approval_status === 'rejected') {
-        setProfile(null)
-        setProducts([])
-        setTransactions([])
-        setAuthError('Pendaftaran akun belum disetujui. Silakan hubungi administrator APG StockTrack.')
-        await supabase.auth.signOut()
         setLoading(false)
         setProfileLoading(false)
         return
@@ -481,11 +498,7 @@ function App() {
   const canCreateTransactions = role === 'admin' || role === 'staff'
 
   const visibleMenuItems = menuItems.filter((item) => {
-    if (item.adminOnly) return isAdmin
-    if (item.name === 'Transaksi Stok' || item.action === 'create-event') {
-      return canCreateTransactions
-    }
-    return true
+    return !item.adminOnly || isAdmin
   })
 
   async function handleLogin(event) {
@@ -572,7 +585,7 @@ function App() {
       await supabase.auth.signOut()
       setAuthMode('login')
       setLoginEmail(otpEmail)
-      setAuthNotice('Email berhasil diverifikasi. Akun kamu menunggu persetujuan Admin sebelum dapat digunakan.')
+      setAuthNotice('Email berhasil diverifikasi. Silakan masuk dengan akun kamu.')
       setOtpCode('')
     } catch (err) {
       setAuthError(err.message || 'Verifikasi OTP gagal. Periksa kembali kodenya.')
@@ -604,12 +617,20 @@ function App() {
     setPendingRegistrationsLoading(true)
     setError('')
     try {
-      const { data, error: pendingError } = await supabase.rpc('get_pending_registrations')
+      const { data, error: pendingError } = await supabase.rpc(
+        'get_pending_registrations'
+      )
       if (pendingError) throw pendingError
-      setPendingRegistrations(data || [])
+
+      const registrations = data || []
+      setPendingRegistrations(registrations)
       setApprovalRoles((previous) => {
         const next = { ...previous }
-        ;(data || []).forEach((item) => { if (!next[item.user_id]) next[item.user_id] = 'viewer' })
+        registrations.forEach((registration) => {
+          if (!next[registration.user_id]) {
+            next[registration.user_id] = 'viewer'
+          }
+        })
         return next
       })
     } catch (err) {
@@ -625,10 +646,13 @@ function App() {
     setError('')
     setSuccess('')
     try {
-      const { error: approveError } = await supabase.rpc('approve_user_registration', {
-        p_user_id: userId,
-        p_role: approvalRoles[userId] || 'viewer',
-      })
+      const { error: approveError } = await supabase.rpc(
+        'approve_user_registration',
+        {
+          p_user_id: userId,
+          p_role: approvalRoles[userId] || 'viewer',
+        }
+      )
       if (approveError) throw approveError
       setSuccess('Pendaftaran berhasil disetujui.')
       await fetchPendingRegistrations()
@@ -641,15 +665,16 @@ function App() {
 
   async function handleRejectRegistration(userId) {
     if (!isAdmin || approvalActionUserId) return
-    const confirmed = window.confirm('Tolak pendaftaran akun ini?')
-    if (!confirmed) return
+    if (!window.confirm('Tolak pendaftaran akun ini?')) return
+
     setApprovalActionUserId(userId)
     setError('')
     setSuccess('')
     try {
-      const { error: rejectError } = await supabase.rpc('reject_user_registration', {
-        p_user_id: userId,
-      })
+      const { error: rejectError } = await supabase.rpc(
+        'reject_user_registration',
+        { p_user_id: userId }
+      )
       if (rejectError) throw rejectError
       setSuccess('Pendaftaran berhasil ditolak.')
       await fetchPendingRegistrations()
@@ -663,41 +688,91 @@ function App() {
   function renderAccountApprovalPage() {
     return (
       <section className="approval-page">
-        <div className="approval-page-heading">
+        <div className="approval-heading">
           <div>
-            <h2>Pendaftaran Menunggu Persetujuan</h2>
-            <p>Periksa akun yang sudah memverifikasi email, lalu tentukan role sebelum menyetujui.</p>
+            <span className="approval-eyebrow">MANAJEMEN AKUN</span>
+            <h2>Persetujuan Akun</h2>
+            <p>Tinjau pendaftaran dan tetapkan role sebelum menyetujui akun.</p>
           </div>
-          <button type="button" className="secondary-button" onClick={fetchPendingRegistrations} disabled={pendingRegistrationsLoading}>
-            {pendingRegistrationsLoading ? 'Memuat...' : '↻ Refresh'}
-          </button>
+          <div className="approval-heading-actions">
+            <span className="approval-count">
+              {pendingRegistrations.length} menunggu
+            </span>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={fetchPendingRegistrations}
+              disabled={pendingRegistrationsLoading}
+            >
+              {pendingRegistrationsLoading ? 'Memuat...' : '↻ Perbarui'}
+            </button>
+          </div>
         </div>
+
+        <div className="approval-note">
+          Akun baru menggunakan role Viewer. Pilih role yang sesuai sebelum
+          menyetujui akses.
+        </div>
+
         {pendingRegistrationsLoading ? (
           <div className="approval-empty">Memuat daftar pendaftaran...</div>
         ) : pendingRegistrations.length === 0 ? (
-          <div className="approval-empty">Belum ada pendaftaran yang menunggu persetujuan.</div>
+          <div className="approval-empty">
+            <span className="approval-empty-icon" aria-hidden="true">✓</span>
+            <strong>Semua beres</strong>
+            <span>Tidak ada pendaftaran yang menunggu persetujuan.</span>
+          </div>
         ) : (
           <div className="approval-list">
             {pendingRegistrations.map((item) => (
               <article className="approval-card" key={item.user_id}>
                 <div className="approval-user-info">
-                  <strong>{item.full_name || 'Pengguna Baru'}</strong>
-                  <span>{item.email}</span>
-                  <small>Daftar: {formatDate(item.created_at)}</small>
+                  <span className="approval-avatar" aria-hidden="true">
+                    {(item.full_name || item.email || '?')
+                      .trim()
+                      .charAt(0)
+                      .toUpperCase()}
+                  </span>
+                  <div>
+                    <strong>{item.full_name || 'Pengguna Baru'}</strong>
+                    <span>{item.email}</span>
+                    <small>Terdaftar {formatDate(item.created_at)}</small>
+                  </div>
                 </div>
                 <div className="approval-actions">
                   <label>
                     Role akun
-                    <select value={approvalRoles[item.user_id] || 'viewer'} onChange={(event) => setApprovalRoles((previous) => ({ ...previous, [item.user_id]: event.target.value }))}>
+                    <select
+                      value={approvalRoles[item.user_id] || 'viewer'}
+                      onChange={(event) =>
+                        setApprovalRoles((previous) => ({
+                          ...previous,
+                          [item.user_id]: event.target.value,
+                        }))
+                      }
+                      disabled={Boolean(approvalActionUserId)}
+                    >
                       <option value="viewer">Viewer</option>
                       <option value="staff">Staff</option>
                       <option value="admin">Admin</option>
                     </select>
                   </label>
-                  <button type="button" className="primary-button" onClick={() => handleApproveRegistration(item.user_id)} disabled={Boolean(approvalActionUserId)}>
-                    {approvalActionUserId === item.user_id ? 'Memproses...' : 'Setujui'}
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => handleApproveRegistration(item.user_id)}
+                    disabled={Boolean(approvalActionUserId)}
+                  >
+                    {approvalActionUserId === item.user_id
+                      ? 'Memproses...'
+                      : 'Setujui'}
                   </button>
-                  <button type="button" className="danger-button" onClick={() => handleRejectRegistration(item.user_id)} disabled={Boolean(approvalActionUserId)}>
+                  <button
+                    type="button"
+                    className="danger-button"
+                    onClick={() => handleRejectRegistration(item.user_id)}
+                    disabled={Boolean(approvalActionUserId)}
+                  >
                     Tolak
                   </button>
                 </div>
@@ -1239,19 +1314,6 @@ function App() {
     }
   }
 
-  function openAddModal() {
-    setFormProduct({
-      item_code: '',
-      name: '',
-      unit: '',
-      minimum_stock: '',
-    })
-    setSelectedProduct(null)
-    setModalType('add')
-    setError('')
-    setSuccess('')
-  }
-
   function openDetailModal(product) {
     setSelectedProduct(product)
     setModalType('detail')
@@ -1477,6 +1539,19 @@ function App() {
     setError('')
   }
 
+  function openTransactionDialog() {
+    if (!canCreateTransactions) return
+    setError('')
+    setSuccess('')
+    setShowTransactionDialog(true)
+  }
+
+  function closeTransactionDialog() {
+    if (saving) return
+    setShowTransactionDialog(false)
+    setError('')
+  }
+
   function closeTransactionDetail() {
     setSelectedHistoryTransaction(null)
   }
@@ -1512,11 +1587,58 @@ function App() {
         )
       }
 
+      const rentalEventName = getRentalEventNameFromOutgoingTransaction(transaction)
+      let rentalEventWarning = ''
+      let rentalEventCancelled = false
+
+      if (rentalEventName) {
+        const { data: matchingEvents, error: eventLookupError } = await supabase
+          .from('rental_events')
+          .select('id, status')
+          .eq('event_name', rentalEventName)
+
+        if (eventLookupError) {
+          rentalEventWarning = `Transaksi dibatalkan, tetapi status event "${rentalEventName}" gagal diperbarui: ${eventLookupError.message}`
+        } else if (matchingEvents.length !== 1) {
+          rentalEventWarning =
+            `Transaksi dibatalkan, tetapi event "${rentalEventName}" tidak dapat diidentifikasi secara unik.`
+        } else if (matchingEvents[0].status === 'cancelled') {
+          rentalEventCancelled = true
+        } else {
+          const { data: updatedEvent, error: eventUpdateError } = await supabase
+            .from('rental_events')
+            .update({ status: 'cancelled' })
+            .eq('id', matchingEvents[0].id)
+            .eq('status', matchingEvents[0].status)
+            .select('id')
+            .maybeSingle()
+
+          if (eventUpdateError) {
+            rentalEventWarning = `Transaksi dibatalkan, tetapi status event "${rentalEventName}" gagal diperbarui: ${eventUpdateError.message}`
+          } else if (!updatedEvent) {
+            rentalEventWarning =
+              `Transaksi dibatalkan, tetapi status event "${rentalEventName}" berubah dan perlu diperiksa.`
+          } else {
+            rentalEventCancelled = true
+          }
+        }
+      } else if (/^EVT-OUT-/i.test(String(transaction.transaction_code || ''))) {
+        rentalEventWarning =
+          'Transaksi dibatalkan, tetapi nama event tidak dapat diidentifikasi dari catatan transaksi.'
+      }
+
       setSuccess(
-        `Transaksi ${transaction.transaction_code} berhasil dibatalkan. Stok telah disesuaikan otomatis.`
+        rentalEventCancelled
+          ? `Transaksi dan event "${rentalEventName}" berhasil dibatalkan. Stok telah disesuaikan otomatis.`
+          : `Transaksi ${transaction.transaction_code} berhasil dibatalkan. Stok barang telah disesuaikan otomatis.`
       )
       closeTransactionDetail()
-      await Promise.all([fetchProducts(), fetchTransactions()])
+      await Promise.all([
+        fetchProducts(),
+        fetchTransactions(),
+        fetchRentalEvents(),
+      ])
+      if (rentalEventWarning) setError(rentalEventWarning)
     } catch (err) {
       setError(`Gagal membatalkan transaksi: ${err.message}`)
     } finally {
@@ -1532,38 +1654,118 @@ function App() {
     setSuccess('')
 
     const quantity = Number(transactionQuantity)
-    const product = products.find(
+    const isNewProduct =
+      transactionType === 'incoming' &&
+      isAdmin &&
+      transactionProductMode === 'new'
+    let product = products.find(
       (item) => String(item.id) === String(transactionProduct)
     )
-
-    if (!product) {
-      setError('Silakan pilih barang terlebih dahulu.')
-      return
-    }
-
-    if (product.is_active === false) {
-      setError('Barang tersebut sudah tidak aktif.')
-      return
-    }
 
     if (!Number.isFinite(quantity) || quantity <= 0) {
       setError('Jumlah transaksi harus lebih dari 0.')
       return
     }
 
+    let newProductData = null
+    if (isNewProduct) {
+      if (transactionType !== 'incoming' || !isAdmin) {
+        setError('Hanya Admin yang dapat membuat barang baru melalui transaksi masuk.')
+        return
+      }
+
+      const itemCode = newTransactionProduct.item_code.trim().toUpperCase()
+      const name = newTransactionProduct.name.trim()
+      const unit = newTransactionProduct.unit.trim()
+      const minimumStock = newTransactionProduct.minimum_stock
+
+      if (!itemCode || !name || !unit) {
+        setError('Kode, nama, dan satuan barang baru wajib diisi.')
+        return
+      }
+
+      if (
+        products.some(
+          (item) => String(item.item_code || '').trim().toUpperCase() === itemCode
+        )
+      ) {
+        setError(`Kode barang ${itemCode} sudah digunakan. Silakan gunakan kode lain.`)
+        return
+      }
+
+      if (
+        minimumStock !== '' &&
+        (!Number.isFinite(Number(minimumStock)) || Number(minimumStock) < 0)
+      ) {
+        setError('Stok minimum harus berupa angka nol atau lebih.')
+        return
+      }
+
+      newProductData = {
+        item_code: itemCode,
+        name,
+        unit,
+        minimum_stock: minimumStock === '' ? null : Number(minimumStock),
+      }
+    } else {
+      if (!product) {
+        setError('Silakan pilih barang terlebih dahulu.')
+        return
+      }
+
+      if (product.is_active === false) {
+        setError('Barang tersebut sudah tidak aktif.')
+        return
+      }
+    }
+
     if (
       transactionType === 'outgoing' &&
-      quantity > Number(product.current_stock || 0)
+      quantity > Number(product?.current_stock || 0)
     ) {
       setError(
-        `Stok ${product.name} tidak mencukupi. Stok saat ini: ${formatNumber(product.current_stock)}.`
+        `Stok ${product?.name} tidak mencukupi. Stok saat ini: ${formatNumber(product?.current_stock)}.`
       )
       return
     }
 
     setSaving(true)
+    let createdNewProduct = false
+    let transactionPosted = false
+    let createdProductName = ''
 
     try {
+      if (newProductData) {
+        const { data: createdProduct, error: productError } = await supabase
+          .from('products')
+          .insert({
+            ...newProductData,
+            current_stock: 0,
+            is_active: true,
+          })
+          .select('id, item_code, name, unit, current_stock, minimum_stock, is_active')
+          .single()
+
+        if (productError) throw productError
+
+        product = createdProduct
+        createdNewProduct = true
+        createdProductName = createdProduct.name
+        setProducts((currentProducts) =>
+          [...currentProducts, createdProduct].sort((first, second) =>
+            first.item_code.localeCompare(second.item_code)
+          )
+        )
+        setTransactionProduct(String(createdProduct.id))
+        setTransactionProductMode('existing')
+        setNewTransactionProduct({
+          item_code: '',
+          name: '',
+          unit: '',
+          minimum_stock: '',
+        })
+      }
+
       const transactionCode = `TRX-${Date.now()}`
 
       const { data: transaction, error: transactionError } =
@@ -1598,18 +1800,34 @@ function App() {
         .eq('id', transaction.id)
 
       if (postingError) throw postingError
+      transactionPosted = true
 
       setSuccess(
         `Transaksi ${transactionCode} berhasil disimpan dan stok telah diperbarui.`
       )
 
       setTransactionProduct('')
+      setTransactionProductMode('new')
       setTransactionQuantity('')
       setTransactionNotes('')
+      setNewTransactionProduct({
+        item_code: '',
+        name: '',
+        unit: '',
+        minimum_stock: '',
+      })
 
       await Promise.all([fetchProducts(), fetchTransactions()])
     } catch (err) {
-      setError(err.message)
+      if (createdNewProduct && !transactionPosted) {
+        setError(
+          `Barang "${createdProductName}" sudah dibuat, tetapi transaksi masuk gagal: ${err.message}. Barang tersimpan dengan stok 0; pilih barang tersebut dan simpan transaksi masuk lagi.`
+        )
+      } else if (err.code === '23505' && newProductData) {
+        setError(`Kode barang ${newProductData.item_code} sudah terdaftar.`)
+      } else {
+        setError(err.message)
+      }
     } finally {
       setSaving(false)
     }
@@ -1855,13 +2073,13 @@ function App() {
             <p>Daftar seluruh barang yang terdaftar di database APG.</p>
           </div>
 
-          {isAdmin && (
+          {canCreateTransactions && (
             <button
               type="button"
               className="primary-button"
-              onClick={openAddModal}
+              onClick={openTransactionDialog}
             >
-              + Tambah Barang
+              Transaksi Stok
             </button>
           )}
         </div>
@@ -1975,7 +2193,11 @@ function App() {
   }
 
   // HALAMAN TRANSAKSI STOK
-  function renderTransactionPage() {
+  function renderTransactionPage({ inDialog = false } = {}) {
+    const isNewProduct =
+      transactionType === 'incoming' &&
+      isAdmin &&
+      transactionProductMode === 'new'
     const selectedTransactionProduct = products.find(
       (product) => String(product.id) === String(transactionProduct)
     )
@@ -2002,9 +2224,22 @@ function App() {
           <div className="transaction-card-heading">
             <div>
               <span className="transaction-eyebrow">INVENTARIS APG</span>
-              <h2>Formulir Transaksi</h2>
+              <h2 id={inDialog ? 'transaction-dialog-title' : undefined}>
+                Formulir Transaksi
+              </h2>
               <p>Catat pergerakan barang dengan data stok terbaru.</p>
             </div>
+            {inDialog && (
+              <button
+                type="button"
+                className="modal-close"
+                onClick={closeTransactionDialog}
+                aria-label="Tutup formulir transaksi"
+                disabled={saving}
+              >
+                ×
+              </button>
+            )}
           </div>
 
           <form
@@ -2020,7 +2255,12 @@ function App() {
                     type="button"
                     className={transactionType === type ? 'selected' : ''}
                     aria-pressed={transactionType === type}
-                    onClick={() => setTransactionType(type)}
+                    onClick={() => {
+                      setTransactionType(type)
+                      if (type !== 'incoming' && isNewProduct) {
+                        setTransactionProduct('')
+                      }
+                    }}
                   >
                     {label}
                   </button>
@@ -2038,26 +2278,117 @@ function App() {
               />
             </label>
 
-            <label>
-              Pilih Barang
-              <select
-                value={transactionProduct}
-                onChange={(event) => setTransactionProduct(event.target.value)}
-                required
-              >
-                <option value="">-- Pilih barang --</option>
-                {activeProducts.map((product) => (
-                  <option key={product.id} value={product.id}>
-                    {product.item_code} - {product.name}
-                  </option>
-                ))}
-              </select>
-              <span className="transaction-stock-hint">
-                {selectedTransactionProduct
-                  ? `Stok tersedia: ${formatNumber(startingStock)} ${selectedTransactionProduct.unit || 'unit'}`
-                  : 'Pilih barang untuk melihat stok tersedia'}
-              </span>
-            </label>
+            {transactionType === 'incoming' && isAdmin && (
+              <fieldset className="transaction-type-field transaction-product-mode">
+                <legend>Barang Masuk Untuk</legend>
+                <div className="transaction-type-toggle">
+                  <button
+                    type="button"
+                    className={transactionProductMode === 'new' ? 'selected' : ''}
+                    aria-pressed={transactionProductMode === 'new'}
+                    onClick={() => {
+                      setTransactionProductMode('new')
+                      setTransactionProduct('')
+                    }}
+                  >
+                    Barang Baru
+                  </button>
+                  <button
+                    type="button"
+                    className={transactionProductMode === 'existing' ? 'selected' : ''}
+                    aria-pressed={transactionProductMode === 'existing'}
+                    onClick={() => setTransactionProductMode('existing')}
+                  >
+                    Barang Terdaftar
+                  </button>
+                </div>
+              </fieldset>
+            )}
+
+            {isNewProduct ? (
+              <div className="transaction-new-product-fields">
+                <p className="transaction-new-product-note">
+                  Isi identitas barang baru dan jumlah stok yang masuk.
+                </p>
+                <label>
+                  Kode Barang
+                  <input
+                    value={newTransactionProduct.item_code}
+                    onChange={(event) =>
+                      setNewTransactionProduct((previous) => ({
+                        ...previous,
+                        item_code: event.target.value,
+                      }))
+                    }
+                    required
+                  />
+                </label>
+                <label>
+                  Nama Barang
+                  <input
+                    value={newTransactionProduct.name}
+                    onChange={(event) =>
+                      setNewTransactionProduct((previous) => ({
+                        ...previous,
+                        name: event.target.value,
+                      }))
+                    }
+                    required
+                  />
+                </label>
+                <label>
+                  Satuan
+                  <input
+                    value={newTransactionProduct.unit}
+                    onChange={(event) =>
+                      setNewTransactionProduct((previous) => ({
+                        ...previous,
+                        unit: event.target.value,
+                      }))
+                    }
+                    placeholder="Contoh: unit, pcs, meter"
+                    required
+                  />
+                </label>
+                <label>
+                  Stok Minimum
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={newTransactionProduct.minimum_stock}
+                    onChange={(event) =>
+                      setNewTransactionProduct((previous) => ({
+                        ...previous,
+                        minimum_stock: event.target.value,
+                      }))
+                    }
+                    placeholder="Opsional"
+                  />
+                </label>
+              </div>
+            ) : (
+              <label>
+                Pilih Barang
+                <select
+                  value={transactionProduct}
+                  onChange={(event) => setTransactionProduct(event.target.value)}
+                  required
+                >
+                  <option value="">-- Pilih barang --</option>
+                  {activeProducts.map((product) => (
+                    <option key={product.id} value={product.id}>
+                      {product.item_code} - {product.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="transaction-stock-hint">
+                  {selectedTransactionProduct
+                    ? `Stok tersedia: ${formatNumber(startingStock)} ${selectedTransactionProduct.unit || 'unit'}`
+                    : 'Pilih barang untuk melihat stok tersedia'}
+                </span>
+              </label>
+            )}
 
             <label>
               Jumlah
@@ -2079,7 +2410,11 @@ function App() {
                   onChange={(event) => setTransactionQuantity(event.target.value)}
                   required
                 />
-                <span>{selectedTransactionProduct?.unit || 'unit'}</span>
+                <span>
+                  {selectedTransactionProduct?.unit ||
+                    (isNewProduct ? newTransactionProduct.unit : '') ||
+                    'unit'}
+                </span>
                 <button
                   type="button"
                   aria-label="Tambah jumlah"
@@ -2111,6 +2446,41 @@ function App() {
               Stok akan diperbarui setelah transaksi berhasil disimpan.
             </p>
           </form>
+        </section>
+      </div>
+    )
+  }
+
+  function renderTransactionDialog() {
+    if (!showTransactionDialog) return null
+
+    return (
+      <div
+        className="modal-overlay transaction-form-overlay"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !saving) {
+            closeTransactionDialog()
+          }
+        }}
+      >
+        <section
+          className="product-modal transaction-form-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="transaction-dialog-title"
+        >
+          {error && (
+            <div className="error-message" role="alert">
+              {error}
+            </div>
+          )}
+          {success && (
+            <div className="success-message" role="status">
+              {success}
+            </div>
+          )}
+          {renderTransactionPage({ inDialog: true })}
         </section>
       </div>
     )
@@ -2503,6 +2873,12 @@ function App() {
     const monthStart = rentalEventMonth ? `${rentalEventMonth}-01` : ''
     const monthEnd = rentalEventMonth ? `${rentalEventMonth}-31` : ''
     const monthRentalEvents = rentalEvents.filter((item) => {
+      if (String(item.status || '').toLowerCase() === 'cancelled') return false
+      if (transactions.some((transaction) =>
+        isCancelledRentalEventTransaction(transaction, item.event_name)
+      )) {
+        return false
+      }
       if (!rentalEventMonth) return true
       const eventStart = item.start_date || ''
       const eventEnd = item.end_date || eventStart
@@ -2694,7 +3070,7 @@ function App() {
 
         <section className="table-section event-history-section">
           <div className="event-section-heading">
-            <h2>Daftar Event Aktif</h2>
+            <h2>Daftar Event</h2>
             <span className="event-count-badge">{monthRentalEvents.length} Event</span>
           </div>
 
@@ -3098,7 +3474,7 @@ function App() {
               {modalType === 'add' && (
                 <p className="form-note">
                   Barang baru akan memiliki stok awal 0. Catat penambahan stok
-                  melalui menu Transaksi Stok.
+                  melalui Data Barang &gt; Transaksi Stok.
                 </p>
               )}
 
@@ -3800,7 +4176,7 @@ function App() {
             </form>
           ) : authMode === 'register' ? (
             <form className="auth-card auth-login-card" onSubmit={handleRegister}>
-              <div className="auth-login-brand"><h2>Buat Akun</h2><p className="auth-description">Daftar menggunakan email aktif. Akun perlu diverifikasi dan disetujui Admin.</p></div>
+              <div className="auth-login-brand"><h2>Buat Akun</h2><p className="auth-description">Daftar menggunakan email aktif. Verifikasi email diperlukan sebelum masuk.</p></div>
               {authError && <div className="error-message auth-error" role="alert">{authError}</div>}
               {authNotice && <div className="success-message" role="status">{authNotice}</div>}
               <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="register-name">Nama Lengkap</label><span className="auth-input-wrap"><input id="register-name" type="text" value={registerName} onChange={(event) => setRegisterName(event.target.value)} placeholder="Nama lengkap" autoComplete="name" required /></span></div>
@@ -3823,7 +4199,7 @@ function App() {
                   <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="login-email">Email</label><span className="auth-input-wrap"><svg className="auth-input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 7 8 6 8-6" /></svg><input id="login-email" type="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="Email" autoComplete="username" required /></span></div>
                   <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="login-password">Password</label><span className="auth-input-wrap"><svg className="auth-input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.5" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /><path d="M12 14v3" /></svg><input id="login-password" type={showPassword ? 'text' : 'password'} value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Password" autoComplete="current-password" required /><button type="button" className="auth-password-toggle" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.5" /></svg></button></span></div>
                   <button className="auth-submit" type="submit" disabled={authSaving}>{authSaving ? 'Memproses...' : 'Masuk'}</button>
-                  <p className="auth-footnote">Belum punya akun? Daftar untuk meminta akses APG StockTrack.</p>
+                  <p className="auth-footnote">Belum punya akun? Daftar untuk mulai menggunakan APG StockTrack setelah verifikasi email.</p>
                   <button className="auth-text-button" type="button" onClick={() => { setAuthMode('register'); setAuthError(''); setAuthNotice('') }}>Buat akun baru</button>
                 </>
               )}
@@ -3849,48 +4225,50 @@ function App() {
           </div>
         </div>
 
-        <nav className="navigation">
-          <p className="nav-label">MENU UTAMA</p>
+        <div className="sidebar-scroll-area">
+          <nav className="navigation">
+            <p className="nav-label">MENU UTAMA</p>
 
-          {visibleMenuItems.map((item) => (
-            <button
-              key={`${item.name}-${item.label}`}
-              type="button"
-              className={`nav-item ${
-                !item.action && activePage === item.name ? 'active' : ''
-              }`}
-              data-menu={item.action ? item.label : item.name}
-              onClick={() => {
-                if (item.action === 'create-event') {
-                  openRentalCreateDialog()
-                  return
-                }
-                changePage(item.name)
-              }}
-            >
-              <span className="nav-icon">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </nav>
+            {visibleMenuItems.map((item) => (
+              <button
+                key={`${item.name}-${item.label}`}
+                type="button"
+                className={`nav-item ${
+                  !item.action && activePage === item.name ? 'active' : ''
+                }`}
+                data-menu={item.action ? item.label : item.name}
+                onClick={() => {
+                  if (item.action === 'create-event') {
+                    openRentalCreateDialog()
+                    return
+                  }
+                  changePage(item.name)
+                }}
+              >
+                <span className="nav-icon">{item.icon}</span>
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
 
-        <div className="sidebar-recent">
-          <p>Aktivitas Terbaru <span aria-hidden="true">⌄</span></p>
-          {rentalEvents.slice(0, 8).map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              onClick={() => openRentalManageDialog(item)}
-            >
-              {item.event_name}
-            </button>
-          ))}
-          {rentalEvents.length === 0 && (
-            <>
-              <button type="button">Belum ada aktivitas</button>
-              <button type="button">Tambahkan event baru</button>
-            </>
-          )}
+          <div className="sidebar-recent">
+            <p>Aktivitas Terbaru</p>
+            {rentalEvents.slice(0, 8).map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                onClick={() => openRentalManageDialog(item)}
+              >
+                {item.event_name}
+              </button>
+            ))}
+            {rentalEvents.length === 0 && (
+              <>
+                <button type="button">Belum ada aktivitas</button>
+                <button type="button">Tambahkan event baru</button>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="sidebar-account">
@@ -4023,13 +4401,13 @@ function App() {
           </div>
         </header>
 
-        {error && modalType !== 'detail' && !rentalDialog && (
+        {error && modalType !== 'detail' && !rentalDialog && !showTransactionDialog && (
           <div className="error-message" role="alert">
             {error}
           </div>
         )}
 
-        {success && (
+        {success && !showTransactionDialog && (
           <div className="success-message" role="status">
             {success}
           </div>
@@ -4044,6 +4422,7 @@ function App() {
 
       {renderModal()}
       {renderRentalDialog()}
+      {renderTransactionDialog()}
 
       {selectedHistoryTransaction && (
         <div
