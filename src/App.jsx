@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './supabaseClient'
 import './App.css'
 
 const menuItems = [
-  { name: 'Dashboard', icon: '▦' },
-  { name: 'Data Barang', icon: '▤' },
-  { name: 'Transaksi Stok', icon: '⇄' },
-  { name: 'Riwayat Transaksi', icon: '▧' },
-  { name: 'Riwayat Event', icon: '◷' },
-  { name: 'Riwayat Aktivitas', icon: '◉' },
-  { name: 'Laporan', icon: '▥' },
+  { name: 'Dashboard', label: 'Dashboard', icon: '▦' },
+  { name: 'Riwayat Event', label: 'Event Baru', icon: '+', action: 'create-event' },
+  { name: 'Transaksi Stok', label: 'Transaksi Stok', icon: '⇄' },
+  { name: 'Data Barang', label: 'Data Barang', icon: '⬡' },
+  { name: 'Riwayat Event', label: 'Riwayat Event', icon: '▣' },
+  { name: 'Riwayat Transaksi', label: 'Riwayat Transaksi', icon: '↓' },
+  { name: 'Laporan', label: 'Laporan', icon: '▥' },
+  { name: 'Riwayat Aktivitas', label: 'Riwayat Aktivitas', icon: '◈' },
 ]
 
 const formatNumber = (value) =>
@@ -24,6 +25,20 @@ const formatDate = (value) => {
   })
 }
 
+function getStoredReadNotificationKeys(userId) {
+  if (!userId || typeof window === 'undefined') return new Set()
+
+  try {
+    const stored = window.localStorage.getItem(
+      `apg-stocktrack-read-notifications:${userId}`
+    )
+    const parsed = stored ? JSON.parse(stored) : []
+    return new Set(Array.isArray(parsed) ? parsed : [])
+  } catch {
+    return new Set()
+  }
+}
+
 const rentalEventStatuses = {
   pending: 'Pending',
   confirmed: 'Confirmed',
@@ -33,8 +48,9 @@ const rentalEventStatuses = {
 }
 
 function App() {
-  const [activePage, setActivePage] = useState('Dashboard')
+  const [activePage, setActivePage] = useState('Riwayat Event')
   const [session, setSession] = useState(null)
+  const notificationSessionUserId = useRef(null)
   const [profile, setProfile] = useState(null)
   const [authInitializing, setAuthInitializing] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
@@ -60,11 +76,17 @@ function App() {
   const [activityTypeFilter, setActivityTypeFilter] = useState('all')
   const [activityStartDate, setActivityStartDate] = useState('')
   const [activityEndDate, setActivityEndDate] = useState('')
+  const [activityPage, setActivityPage] = useState(1)
   const [showNotifications, setShowNotifications] = useState(false)
   const [readNotificationKeys, setReadNotificationKeys] = useState(() => new Set())
   const [rentalEvents, setRentalEvents] = useState([])
   const [rentalEventsLoading, setRentalEventsLoading] = useState(false)
   const [rentalEventsError, setRentalEventsError] = useState('')
+  const [rentalEventSearch, setRentalEventSearch] = useState('')
+  const [rentalEventMonth, setRentalEventMonth] = useState(() => {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  })
   const [rentalDialog, setRentalDialog] = useState(null)
   const [rentalAction, setRentalAction] = useState('')
   const [rentalOutgoingQuantities, setRentalOutgoingQuantities] = useState({})
@@ -85,6 +107,8 @@ function App() {
   const [success, setSuccess] = useState('')
 
   const [search, setSearch] = useState('')
+  const [productStatusFilter, setProductStatusFilter] = useState('all')
+  const [productPage, setProductPage] = useState(1)
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [selectedHistoryTransaction, setSelectedHistoryTransaction] = useState(null)
   const [modalType, setModalType] = useState('')
@@ -96,8 +120,11 @@ function App() {
   })
 
   const [transactionType, setTransactionType] = useState('incoming')
-  const [transactionDate, setTransactionDate] = useState(
+  const [transactionDate, setTransactionDate] = useState(() =>
     new Date().toISOString().slice(0, 10)
+  )
+  const [reportPrintDate, setReportPrintDate] = useState(() =>
+    formatDate(new Date())
   )
   const [transactionProduct, setTransactionProduct] = useState('')
   const [transactionQuantity, setTransactionQuantity] = useState('')
@@ -296,6 +323,19 @@ function App() {
     }
   }
 
+  const syncSession = useCallback((nextSession) => {
+    const nextUserId = nextSession?.user?.id || null
+    if (notificationSessionUserId.current !== nextUserId) {
+      const previousUserId = notificationSessionUserId.current
+      notificationSessionUserId.current = nextUserId
+      setReadNotificationKeys(getStoredReadNotificationKeys(nextUserId))
+      if (previousUserId && nextUserId && previousUserId !== nextUserId) {
+        setActivePage('Dashboard')
+      }
+    }
+    setSession(nextSession)
+  }, [])
+
   // Memulihkan sesi dan menangani callback reset password dari Supabase.
   useEffect(() => {
     let mounted = true
@@ -312,7 +352,7 @@ function App() {
           setConfirmPassword('')
         }
 
-        setSession(nextSession)
+        syncSession(nextSession)
         setAuthError('')
       }
     )
@@ -320,7 +360,7 @@ function App() {
     supabase.auth.getSession().then(({ data, error: sessionError }) => {
       if (!mounted) return
       if (sessionError) setAuthError(sessionError.message)
-      setSession(data?.session || null)
+      syncSession(data?.session || null)
       setAuthInitializing(false)
     }).catch((err) => {
       if (!mounted) return
@@ -332,14 +372,15 @@ function App() {
       mounted = false
       authListener?.subscription?.unsubscribe()
     }
-  }, [])
+  }, [syncSession])
 
   // Profil menentukan hak akses; data aplikasi baru dimuat setelah profil valid.
+  const sessionUserId = session?.user?.id || null
   useEffect(() => {
     let cancelled = false
 
     async function loadAuthenticatedProfile() {
-      if (!session?.user) {
+      if (!sessionUserId) {
         setProfile(null)
         setProfileLoading(false)
         setProducts([])
@@ -358,7 +399,7 @@ function App() {
       const { data, error: profileError } = await supabase
         .from('profiles')
         .select('user_id, full_name, role, must_change_password')
-        .eq('user_id', session.user.id)
+        .eq('user_id', sessionUserId)
         .maybeSingle()
 
       if (cancelled) return
@@ -400,38 +441,20 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [session?.user?.id])
+  }, [sessionUserId])
 
   const user = session?.user || null
-  useEffect(() => {
-    if (!user?.id) {
-      setReadNotificationKeys(new Set())
-      return
-    }
-
-    try {
-      const stored = localStorage.getItem(`apg-stocktrack-read-notifications:${user.id}`)
-      const parsed = stored ? JSON.parse(stored) : []
-      setReadNotificationKeys(new Set(Array.isArray(parsed) ? parsed : []))
-    } catch {
-      setReadNotificationKeys(new Set())
-    }
-  }, [user?.id])
 
   const role = profile?.role || ''
   const isAdmin = role === 'admin'
   const canCreateTransactions = role === 'admin' || role === 'staff'
 
   const visibleMenuItems = menuItems.filter((item) => {
-    if (item.name === 'Transaksi Stok') return canCreateTransactions
+    if (item.name === 'Transaksi Stok' || item.action === 'create-event') {
+      return canCreateTransactions
+    }
     return true
   })
-
-  useEffect(() => {
-    if (!canCreateTransactions && activePage === 'Transaksi Stok') {
-      setActivePage('Dashboard')
-    }
-  }, [canCreateTransactions, activePage])
 
   async function handleLogin(event) {
     event.preventDefault()
@@ -592,6 +615,7 @@ function App() {
   }, [products, search])
 
   function changePage(page) {
+    if (page === 'Transaksi Stok' && !canCreateTransactions) return
     setShowNotifications(false)
     setActivePage(page)
     setError('')
@@ -1266,6 +1290,7 @@ function App() {
   // MEMBUAT TRANSAKSI STOK
   async function handleCreateTransaction(event) {
     event.preventDefault()
+    if (!canCreateTransactions || saving) return
     setError('')
     setSuccess('')
 
@@ -1373,7 +1398,7 @@ function App() {
   }
 
   // TABEL DATA BARANG
-  function renderProductTable(data) {
+  function renderProductTable(data, startIndex = 0) {
     if (loading) {
       return <p className="loading-text">Sedang mengambil data barang...</p>
     }
@@ -1401,7 +1426,7 @@ function App() {
           <tbody>
             {data.map((product, index) => (
               <tr key={product.id}>
-                <td>{index + 1}</td>
+                <td>{startIndex + index + 1}</td>
                 <td className="item-code">{product.item_code}</td>
                 <td>{product.name}</td>
                 <td>{product.unit || '-'}</td>
@@ -1531,11 +1556,65 @@ function App() {
 
   // HALAMAN DATA BARANG
   function renderProductPage() {
+    const statusCounts = {
+      all: filteredProducts.length,
+      available: filteredProducts.filter((product) => {
+        if (product.is_active === false) return false
+        const stock = Number(product.current_stock || 0)
+        return stock > 0 &&
+          (product.minimum_stock == null || stock > Number(product.minimum_stock))
+      }).length,
+      low: filteredProducts.filter((product) => {
+        const stock = Number(product.current_stock || 0)
+        return product.is_active !== false &&
+          stock > 0 &&
+          product.minimum_stock != null &&
+          stock <= Number(product.minimum_stock)
+      }).length,
+      empty: filteredProducts.filter((product) =>
+        product.is_active !== false && Number(product.current_stock || 0) <= 0
+      ).length,
+    }
+    const statusFilteredProducts = filteredProducts.filter((product) => {
+      if (productStatusFilter === 'all') return true
+      if (product.is_active === false) return false
+
+      const stock = Number(product.current_stock || 0)
+      if (productStatusFilter === 'empty') return stock <= 0
+      if (productStatusFilter === 'low') {
+        return stock > 0 &&
+          product.minimum_stock != null &&
+          stock <= Number(product.minimum_stock)
+      }
+      return stock > 0 &&
+        (product.minimum_stock == null || stock > Number(product.minimum_stock))
+    })
+    const pageSize = 5
+    const totalPages = Math.ceil(statusFilteredProducts.length / pageSize)
+    const currentPage = Math.min(productPage, Math.max(totalPages, 1))
+    const pageStartIndex = (currentPage - 1) * pageSize
+    const paginatedProducts = statusFilteredProducts.slice(
+      pageStartIndex,
+      pageStartIndex + pageSize
+    )
+    const pageNumbers = Array.from(new Set([
+      1,
+      currentPage - 1,
+      currentPage,
+      currentPage + 1,
+      totalPages,
+    ].filter((page) => page >= 1 && page <= totalPages))).sort((a, b) => a - b)
+    const productFilters = [
+      { key: 'all', label: 'Semua' },
+      { key: 'available', label: 'Tersedia' },
+      { key: 'low', label: 'Menipis' },
+      { key: 'empty', label: 'Habis' },
+    ]
+
     return (
-      <section className="table-section">
-        <div className="section-heading product-heading">
+      <section className="product-page">
+        <div className="section-heading product-heading product-page-heading">
           <div>
-            <h2>Data Barang</h2>
             <p>Daftar seluruh barang yang terdaftar di database APG.</p>
           </div>
 
@@ -1550,106 +1629,253 @@ function App() {
           )}
         </div>
 
+        <section className="product-summary-grid" aria-label="Ringkasan stok barang">
+          <article className="product-summary-card total">
+            <span className="product-summary-icon">⬡</span>
+            <div>
+              <span>Total Item</span>
+              <strong>{loading ? '...' : totalProducts} barang</strong>
+              <small>Terdaftar di sistem</small>
+            </div>
+          </article>
+          <article className="product-summary-card low">
+            <span className="product-summary-icon">!</span>
+            <div>
+              <span>Stok Menipis</span>
+              <strong>{loading ? '...' : lowStock} barang</strong>
+              <small>Perlu restock segera</small>
+            </div>
+          </article>
+          <article className="product-summary-card empty">
+            <span className="product-summary-icon">!</span>
+            <div>
+              <span>Stok Habis</span>
+              <strong>{loading ? '...' : emptyStock} barang</strong>
+              <small>Kosong / 0 unit</small>
+            </div>
+          </article>
+        </section>
+
         <div className="product-toolbar">
-          <input
-            className="search-input"
-            type="text"
-            placeholder="Cari kode atau nama barang..."
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <span className="data-count">
-            {filteredProducts.length} barang
-          </span>
+          <label className="product-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              placeholder="Cari kode atau nama barang..."
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value)
+                setProductPage(1)
+              }}
+            />
+          </label>
+          <div className="product-status-filters" aria-label="Filter status barang">
+            {productFilters.map((filter) => (
+              <button
+                type="button"
+                key={filter.key}
+                className={productStatusFilter === filter.key ? 'active' : ''}
+                aria-pressed={productStatusFilter === filter.key}
+                onClick={() => {
+                  setProductStatusFilter(filter.key)
+                  setProductPage(1)
+                }}
+              >
+                {filter.label} ({statusCounts[filter.key]})
+              </button>
+            ))}
+          </div>
         </div>
 
-        {renderProductTable(filteredProducts)}
+        <section className="product-table-card">
+          {renderProductTable(paginatedProducts, pageStartIndex)}
+          {!loading && statusFilteredProducts.length > 0 && (
+            <div className="product-pagination">
+              <span>
+                Menampilkan {pageStartIndex + 1}–{Math.min(pageStartIndex + pageSize, statusFilteredProducts.length)} dari {statusFilteredProducts.length} barang
+              </span>
+              <div className="product-pagination-controls">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setProductPage(currentPage - 1)}
+                >
+                  Previous
+                </button>
+                {pageNumbers.flatMap((page, index) => {
+                  const previousPage = pageNumbers[index - 1]
+                  const gap = previousPage && page - previousPage > 1
+                  return [
+                    gap ? (
+                      <span className="pagination-ellipsis" key={`ellipsis-${page}`}>
+                        …
+                      </span>
+                    ) : null,
+                    <button
+                      type="button"
+                      key={page}
+                      className={page === currentPage ? 'active' : ''}
+                      aria-current={page === currentPage ? 'page' : undefined}
+                      onClick={() => setProductPage(page)}
+                    >
+                      {page}
+                    </button>,
+                  ]
+                })}
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setProductPage(currentPage + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </section>
     )
   }
 
   // HALAMAN TRANSAKSI STOK
   function renderTransactionPage() {
+    const selectedTransactionProduct = products.find(
+      (product) => String(product.id) === String(transactionProduct)
+    )
+    const startingStock = Number(selectedTransactionProduct?.current_stock || 0)
+    const transactionTypeLabels = {
+      incoming: 'Barang Masuk',
+      outgoing: 'Barang Keluar',
+      return: 'Retur Barang',
+    }
+
+    function adjustTransactionQuantity(amount) {
+      setTransactionQuantity((currentValue) => {
+        const nextValue = Math.max(
+          0,
+          Number(((Number(currentValue) || 0) + amount).toFixed(2))
+        )
+        return nextValue === 0 ? '' : String(nextValue)
+      })
+    }
+
     return (
-      <section className="table-section">
-        <div className="section-heading">
-          <div>
-            <h2>Transaksi Stok</h2>
-            <p>Catat barang masuk, barang keluar, dan retur barang.</p>
+      <div className="transaction-workspace">
+        <section className="transaction-card">
+          <div className="transaction-card-heading">
+            <div>
+              <span className="transaction-eyebrow">INVENTARIS APG</span>
+              <h2>Formulir Transaksi</h2>
+              <p>Catat pergerakan barang dengan data stok terbaru.</p>
+            </div>
           </div>
-        </div>
 
-        <form className="transaction-form" onSubmit={handleCreateTransaction}>
-          <label>
-            Jenis Transaksi
-            <select
-              value={transactionType}
-              onChange={(event) => setTransactionType(event.target.value)}
+          <form
+            className="transaction-form transaction-form-redesign"
+            onSubmit={handleCreateTransaction}
+          >
+            <fieldset className="transaction-type-field">
+              <legend>Jenis Transaksi</legend>
+              <div className="transaction-type-toggle">
+                {Object.entries(transactionTypeLabels).map(([type, label]) => (
+                  <button
+                    key={type}
+                    type="button"
+                    className={transactionType === type ? 'selected' : ''}
+                    aria-pressed={transactionType === type}
+                    onClick={() => setTransactionType(type)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            <label>
+              Tanggal Transaksi
+              <input
+                type="date"
+                value={transactionDate}
+                onChange={(event) => setTransactionDate(event.target.value)}
+                required
+              />
+            </label>
+
+            <label>
+              Pilih Barang
+              <select
+                value={transactionProduct}
+                onChange={(event) => setTransactionProduct(event.target.value)}
+                required
+              >
+                <option value="">-- Pilih barang --</option>
+                {activeProducts.map((product) => (
+                  <option key={product.id} value={product.id}>
+                    {product.item_code} - {product.name}
+                  </option>
+                ))}
+              </select>
+              <span className="transaction-stock-hint">
+                {selectedTransactionProduct
+                  ? `Stok tersedia: ${formatNumber(startingStock)} ${selectedTransactionProduct.unit || 'unit'}`
+                  : 'Pilih barang untuk melihat stok tersedia'}
+              </span>
+            </label>
+
+            <label>
+              Jumlah
+              <div className="transaction-quantity-control">
+                <button
+                  type="button"
+                  aria-label="Kurangi jumlah"
+                  onClick={() => adjustTransactionQuantity(-1)}
+                  disabled={!transactionQuantity}
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  placeholder="Masukkan jumlah"
+                  value={transactionQuantity}
+                  onChange={(event) => setTransactionQuantity(event.target.value)}
+                  required
+                />
+                <span>{selectedTransactionProduct?.unit || 'unit'}</span>
+                <button
+                  type="button"
+                  aria-label="Tambah jumlah"
+                  onClick={() => adjustTransactionQuantity(1)}
+                >
+                  +
+                </button>
+              </div>
+            </label>
+
+            <label>
+              Catatan
+              <textarea
+                rows="3"
+                placeholder="Tambahkan catatan transaksi (opsional)"
+                value={transactionNotes}
+                onChange={(event) => setTransactionNotes(event.target.value)}
+              />
+            </label>
+
+            <button
+              className="transaction-submit-button"
+              type="submit"
+              disabled={saving || !canCreateTransactions}
             >
-              <option value="incoming">Barang Masuk</option>
-              <option value="outgoing">Barang Keluar</option>
-              <option value="return">Retur</option>
-            </select>
-          </label>
-
-          <label>
-            Tanggal Transaksi
-            <input
-              type="date"
-              value={transactionDate}
-              onChange={(event) => setTransactionDate(event.target.value)}
-              required
-            />
-          </label>
-
-          <label>
-            Pilih Barang
-            <select
-              value={transactionProduct}
-              onChange={(event) => setTransactionProduct(event.target.value)}
-              required
-            >
-              <option value="">-- Pilih barang --</option>
-              {activeProducts.map((product) => (
-                <option key={product.id} value={product.id}>
-                  {product.item_code} - {product.name} (Stok: {formatNumber(product.current_stock)})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            Jumlah
-            <input
-              type="number"
-              min="0.01"
-              step="0.01"
-              placeholder="Masukkan jumlah"
-              value={transactionQuantity}
-              onChange={(event) => setTransactionQuantity(event.target.value)}
-              required
-            />
-          </label>
-
-          <label>
-            Catatan
-            <textarea
-              rows="3"
-              placeholder="Catatan transaksi (opsional)"
-              value={transactionNotes}
-              onChange={(event) => setTransactionNotes(event.target.value)}
-            />
-          </label>
-
-          <button className="primary-button" type="submit" disabled={saving}>
-            {saving ? 'Menyimpan...' : 'Simpan Transaksi'}
-          </button>
-        </form>
-
-        <p className="loading-text">
-          Transaksi yang berhasil disimpan akan langsung memperbarui stok barang.
-        </p>
-      </section>
+              {saving ? 'Menyimpan...' : 'Simpan Transaksi'}
+            </button>
+            <p className="transaction-form-note">
+              Stok akan diperbarui setelah transaksi berhasil disimpan.
+            </p>
+          </form>
+        </section>
+      </div>
     )
   }
 
@@ -1662,13 +1888,13 @@ function App() {
     }
 
     return (
-      <section className="table-section">
-        <div className="section-heading">
+      <section className="table-section transaction-history-page">
+        <div className="section-heading transaction-history-heading">
           <div>
             <h2>Riwayat Transaksi</h2>
             <p>Daftar aktivitas transaksi stok barang.</p>
           </div>
-          <span className="data-count">{transactions.length} transaksi</span>
+          <span className="data-count transaction-history-count">{transactions.length} transaksi</span>
         </div>
 
         {loading ? (
@@ -1676,8 +1902,8 @@ function App() {
         ) : transactions.length === 0 ? (
           <p className="loading-text">Belum ada transaksi.</p>
         ) : (
-          <div className="table-wrapper">
-            <table>
+          <div className="table-wrapper transaction-history-wrapper">
+            <table className="transaction-history-table">
               <thead>
                 <tr>
                   <th>Kode Transaksi</th>
@@ -1714,7 +1940,7 @@ function App() {
                           </small>
                         )}
                       </td>
-                      <td>
+                      <td className={`transaction-type-cell ${transaction.transaction_type}`}>
                         {typeNames[transaction.transaction_type] ||
                           transaction.transaction_type}
                       </td>
@@ -1734,7 +1960,7 @@ function App() {
                       </td>
                       <td>
                         <span
-                          className={`status-badge ${
+                          className={`status-badge transaction-history-status transaction-history-status-${transaction.status} ${
                             transaction.status === 'posted'
                               ? 'available'
                               : transaction.status === 'cancelled'
@@ -1828,48 +2054,106 @@ function App() {
       const matchesEndDate = !activityEndDate || (logDate && logDate <= activityEndDate)
       return matchesSearch && matchesType && matchesStartDate && matchesEndDate
     })
+    const activityPageSize = 6
+    const totalActivityPages = Math.ceil(
+      filteredActivityLogs.length / activityPageSize
+    )
+    const currentActivityPage = Math.min(
+      activityPage,
+      Math.max(totalActivityPages, 1)
+    )
+    const activityStartIndex = (currentActivityPage - 1) * activityPageSize
+    const paginatedActivityLogs = filteredActivityLogs.slice(
+      activityStartIndex,
+      activityStartIndex + activityPageSize
+    )
+    const activityPageNumbers = Array.from(new Set([
+      1,
+      currentActivityPage - 1,
+      currentActivityPage,
+      currentActivityPage + 1,
+      totalActivityPages,
+    ].filter((page) => page >= 1 && page <= totalActivityPages))).sort((a, b) => a - b)
 
     function resetActivityFilters() {
       setActivitySearch('')
       setActivityTypeFilter('all')
       setActivityStartDate('')
       setActivityEndDate('')
+      setActivityPage(1)
     }
 
     return (
-      <section className="table-section">
-        <div className="section-heading">
-          <div>
-            <h2>Riwayat Aktivitas</h2>
-            <p>Catatan tindakan Admin dan Staff selama menggunakan sistem.</p>
-          </div>
-          <span className="data-count">{filteredActivityLogs.length} dari {activityLogs.length} aktivitas</span>
+      <section className="activity-history-page">
+        <div className="activity-results-summary">
+          <span>
+            {filteredActivityLogs.length} dari {activityLogs.length} aktivitas
+          </span>
         </div>
 
-        <div className="activity-filter-panel" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '18px', alignItems: 'end' }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            Cari aktivitas / pengguna
-            <input type="search" value={activitySearch} onChange={(event) => setActivitySearch(event.target.value)} placeholder="Nama pengguna atau aktivitas..." />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            Jenis aktivitas
-            <select value={activityTypeFilter} onChange={(event) => setActivityTypeFilter(event.target.value)}>
-              <option value="all">Semua aktivitas</option>
-              <option value="product">Barang</option>
-              <option value="transaction">Transaksi stok</option>
-              <option value="event">Event & pengembalian</option>
-            </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            Dari tanggal
-            <input type="date" value={activityStartDate} max={activityEndDate || undefined} onChange={(event) => setActivityStartDate(event.target.value)} />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            Sampai tanggal
-            <input type="date" value={activityEndDate} min={activityStartDate || undefined} onChange={(event) => setActivityEndDate(event.target.value)} />
-          </label>
-          <button type="button" className="secondary-button" onClick={resetActivityFilters}>Reset Filter</button>
-        </div>
+        <section className="activity-filter-panel">
+          <h2>Riwayat Aktivitas</h2>
+          <div className="activity-filter-grid">
+            <label>
+              Cari aktivitas / pengguna
+              <input
+                type="search"
+                value={activitySearch}
+                onChange={(event) => {
+                  setActivitySearch(event.target.value)
+                  setActivityPage(1)
+                }}
+                placeholder="Nama pengguna atau aktivitas..."
+              />
+            </label>
+            <label>
+              Jenis aktivitas
+              <select
+                value={activityTypeFilter}
+                onChange={(event) => {
+                  setActivityTypeFilter(event.target.value)
+                  setActivityPage(1)
+                }}
+              >
+                <option value="all">Semua aktivitas</option>
+                <option value="product">Barang</option>
+                <option value="transaction">Transaksi stok</option>
+                <option value="event">Event &amp; pengembalian</option>
+              </select>
+            </label>
+            <label>
+              Dari tanggal
+              <input
+                type="date"
+                value={activityStartDate}
+                max={activityEndDate || undefined}
+                onChange={(event) => {
+                  setActivityStartDate(event.target.value)
+                  setActivityPage(1)
+                }}
+              />
+            </label>
+            <label>
+              Sampai tanggal
+              <input
+                type="date"
+                value={activityEndDate}
+                min={activityStartDate || undefined}
+                onChange={(event) => {
+                  setActivityEndDate(event.target.value)
+                  setActivityPage(1)
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="activity-reset-button"
+              onClick={resetActivityFilters}
+            >
+              ↻ <span>Reset Filter</span>
+            </button>
+          </div>
+        </section>
 
         {activityLogsLoading ? (
           <p className="loading-text">Memuat riwayat aktivitas...</p>
@@ -1885,135 +2169,379 @@ function App() {
         ) : filteredActivityLogs.length === 0 ? (
           <p className="loading-text">Tidak ada aktivitas yang sesuai dengan filter.</p>
         ) : (
-          <div className="table-wrapper">
-            <table>
-              <thead>
-                <tr>
-                  <th>Waktu</th>
-                  <th>Pengguna</th>
-                  <th>Aktivitas</th>
-                  <th>Keterangan</th>
-                  <th>Jenis Data</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredActivityLogs.map((item) => (
-                  <tr key={item.id}>
-                    <td>{formatDateTime(item.created_at)}</td>
-                    <td>
-                      <div>{item.actor?.full_name || 'Pengguna tidak diketahui'}</div>
-                      <small>{item.actor?.role === 'admin' ? 'Admin' : 'Staff'}</small>
-                    </td>
-                    <td>{activityNames[item.event_name] || item.event_name}</td>
-                    <td>{item.event_name === 'transaction_posted'
-                      ? (item.description || '').replace('berhasil diproses', 'berhasil diposting') || '-'
-                      : item.description || '-'}</td>
-                    <td>{item.entity_type || '-'}</td>
+          <section className="activity-table-card">
+            <div className="table-wrapper">
+              <table className="activity-log-table">
+                <thead>
+                  <tr>
+                    <th>Waktu</th>
+                    <th>Pengguna</th>
+                    <th>Aktivitas</th>
+                    <th>Keterangan</th>
+                    <th>Jenis Data</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {paginatedActivityLogs.map((item) => (
+                    <tr key={item.id}>
+                      <td>{formatDateTime(item.created_at)}</td>
+                      <td>
+                        <div className="activity-user-name">
+                          {item.actor?.full_name || 'Pengguna tidak diketahui'}
+                        </div>
+                        <small className="activity-user-role">
+                          {item.actor?.role === 'admin' ? 'Admin' : 'Staff'}
+                        </small>
+                      </td>
+                      <td>
+                        <span className="activity-event-icon" aria-hidden="true">▤</span>
+                        {activityNames[item.event_name] || item.event_name}
+                      </td>
+                      <td>
+                        {item.event_name === 'transaction_posted'
+                          ? (item.description || '').replace('berhasil diproses', 'berhasil diposting') || '-'
+                          : item.description || '-'}
+                      </td>
+                      <td>
+                        <span className={`activity-entity-badge ${item.entity_type || 'other'}`}>
+                          {item.entity_type || '-'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="activity-pagination">
+              <span>
+                Menampilkan {activityStartIndex + 1}–{Math.min(
+                  activityStartIndex + activityPageSize,
+                  filteredActivityLogs.length
+                )} dari {filteredActivityLogs.length} aktivitas
+              </span>
+              <div className="activity-pagination-controls">
+                <button
+                  type="button"
+                  disabled={currentActivityPage <= 1}
+                  onClick={() => setActivityPage(currentActivityPage - 1)}
+                >
+                  Previous
+                </button>
+                {activityPageNumbers.flatMap((page, index) => {
+                  const previousPage = activityPageNumbers[index - 1]
+                  const gap = previousPage && page - previousPage > 1
+                  return [
+                    gap ? (
+                      <span className="activity-pagination-ellipsis" key={`ellipsis-${page}`}>
+                        …
+                      </span>
+                    ) : null,
+                    <button
+                      type="button"
+                      key={page}
+                      className={page === currentActivityPage ? 'active' : ''}
+                      aria-current={page === currentActivityPage ? 'page' : undefined}
+                      onClick={() => setActivityPage(page)}
+                    >
+                      {page}
+                    </button>,
+                  ]
+                })}
+                <button
+                  type="button"
+                  disabled={currentActivityPage >= totalActivityPages}
+                  onClick={() => setActivityPage(currentActivityPage + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </section>
         )}
       </section>
     )
   }
 
   function renderEventHistoryPage() {
+    const monthStart = rentalEventMonth ? `${rentalEventMonth}-01` : ''
+    const monthEnd = rentalEventMonth ? `${rentalEventMonth}-31` : ''
+    const monthRentalEvents = rentalEvents.filter((item) => {
+      if (!rentalEventMonth) return true
+      const eventStart = item.start_date || ''
+      const eventEnd = item.end_date || eventStart
+      return eventStart <= monthEnd && eventEnd >= monthStart
+    })
+    const keyword = rentalEventSearch.trim().toLowerCase()
+    const filteredRentalEvents = monthRentalEvents.filter((item) => {
+      if (!keyword) return true
+      const itemSearchableText = (item.rental_event_items || [])
+        .flatMap((rentalItem) => [
+          rentalItem.products?.item_code,
+          rentalItem.products?.name,
+        ])
+        .join(' ')
+      return [
+        item.event_name,
+        item.client_name,
+        item.event_location,
+        itemSearchableText,
+      ].join(' ').toLowerCase().includes(keyword)
+    })
+    const activeRentalEvents = monthRentalEvents.filter(
+      (item) => item.status === 'ongoing'
+    )
+    const outgoingQuantity = monthRentalEvents.reduce(
+      (total, event) => total + (event.rental_event_items || []).reduce(
+        (eventTotal, item) => eventTotal + Number(item.quantity_out || 0),
+        0
+      ),
+      0
+    )
+    const returnedQuantity = monthRentalEvents.reduce(
+      (total, event) => total + (event.rental_event_items || []).reduce(
+        (eventTotal, item) => eventTotal + (item.rental_item_returns || []).reduce(
+          (returnTotal, itemReturn) => returnTotal +
+            Number(itemReturn.quantity_good || 0) +
+            Number(itemReturn.quantity_damaged || 0) +
+            Number(itemReturn.quantity_lost || 0),
+          0
+        ),
+        0
+      ),
+      0
+    )
+    const returnedPercent = outgoingQuantity > 0
+      ? Math.min(100, Math.round((returnedQuantity / outgoingQuantity) * 100))
+      : null
+
+    function exportRentalEvents() {
+      const csvCell = (value) => {
+        const text = String(value ?? '')
+        const safeText = /^[=+\-@]/.test(text) ? `'${text}` : text
+        return `"${safeText.replace(/"/g, '""')}"`
+      }
+      const headers = [
+        'Nama Event',
+        'Klien',
+        'Lokasi',
+        'Tanggal Mulai',
+        'Tanggal Selesai',
+        'Rencana Pengembalian',
+        'Status',
+        'Jumlah Dicadangkan',
+        'Jumlah Keluar',
+        'Jumlah Dikembalikan',
+      ]
+      const rows = filteredRentalEvents.map((event) => {
+        const items = event.rental_event_items || []
+        const reserved = items.reduce(
+          (sum, item) => sum + Number(item.quantity_reserved || 0),
+          0
+        )
+        const outgoing = items.reduce(
+          (sum, item) => sum + Number(item.quantity_out || 0),
+          0
+        )
+        const returned = items.reduce(
+          (sum, item) => sum + (item.rental_item_returns || []).reduce(
+            (returnSum, itemReturn) => returnSum +
+              Number(itemReturn.quantity_good || 0) +
+              Number(itemReturn.quantity_damaged || 0) +
+              Number(itemReturn.quantity_lost || 0),
+            0
+          ),
+          0
+        )
+        return [
+          event.event_name,
+          event.client_name,
+          event.event_location,
+          event.start_date,
+          event.end_date,
+          event.planned_return_date,
+          rentalEventStatuses[event.status] || event.status,
+          reserved,
+          outgoing,
+          returned,
+        ]
+      })
+      const csv = [headers, ...rows]
+        .map((row) => row.map(csvCell).join(','))
+        .join('\r\n')
+      const blob = new Blob([`\uFEFF${csv}`], {
+        type: 'text/csv;charset=utf-8',
+      })
+      const url = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `riwayat-event-${rentalEventMonth || 'semua'}.csv`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    }
+
     return (
-      <section className="table-section event-history-section">
-        <div className="section-heading">
-          <div>
-            <h2>Daftar Event</h2>
-            <p>Kelola reservasi perlengkapan, barang keluar, dan pengembalian event.</p>
-          </div>
-          <div className="event-heading-actions">
-            <span className="data-count">{rentalEvents.length} event</span>
-            {canCreateTransactions && (
-              <button
-                type="button"
-                className="primary-button"
-                onClick={openRentalCreateDialog}
-              >
-                + Tambah Event
-              </button>
-            )}
+      <div className="event-dashboard">
+        <div className="event-dashboard-toolbar">
+          <label className="event-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              value={rentalEventSearch}
+              onChange={(event) => setRentalEventSearch(event.target.value)}
+              placeholder="Cari event atau barang..."
+            />
+          </label>
+          <div className="event-toolbar-actions">
+            <label className="event-date-button">
+              <span aria-hidden="true">▣</span>
+              <input
+                type="month"
+                value={rentalEventMonth}
+                onChange={(event) => setRentalEventMonth(event.target.value)}
+                aria-label="Filter bulan event"
+              />
+            </label>
+            <button
+              type="button"
+              className="event-export-button"
+              onClick={exportRentalEvents}
+              disabled={filteredRentalEvents.length === 0}
+            >
+              <span aria-hidden="true">⇩</span>
+              Export Data
+            </button>
           </div>
         </div>
 
-        {rentalEventsLoading ? (
-          <div className="event-history-state" role="status">
-            <span className="event-loading-indicator" aria-hidden="true" />
-            <p>Memuat daftar event...</p>
+        <section className="event-stat-grid" aria-label="Ringkasan event">
+          <article className="event-stat-card">
+            <span className="event-stat-icon total" aria-hidden="true">▣</span>
+            <div className="event-stat-copy">
+              <span>Total Event</span>
+              <strong>{monthRentalEvents.length}</strong>
+            </div>
+          </article>
+          <article className="event-stat-card">
+            <span className="event-stat-icon outgoing" aria-hidden="true">↗</span>
+            <div className="event-stat-copy">
+              <span>Stok Keluar</span>
+              <strong>{formatNumber(outgoingQuantity)} unit</strong>
+            </div>
+          </article>
+          <article className="event-stat-card">
+            <span className="event-stat-icon rented" aria-hidden="true">◷</span>
+            <div className="event-stat-copy">
+              <span>Dalam Rental</span>
+              <strong>{activeRentalEvents.length} Event</strong>
+            </div>
+          </article>
+          <article className="event-stat-card">
+            <span className="event-stat-icon returned" aria-hidden="true">✓</span>
+            <div className="event-stat-copy">
+              <span>Pengembalian</span>
+              <strong>{returnedPercent == null ? '—' : `${returnedPercent}%`}</strong>
+            </div>
+          </article>
+        </section>
+
+        <section className="table-section event-history-section">
+          <div className="event-section-heading">
+            <h2>Daftar Rental Aktif</h2>
+            {canCreateTransactions && (
+              <button
+                type="button"
+                className="event-add-button"
+                onClick={openRentalCreateDialog}
+              >
+                + Event Baru
+              </button>
+            )}
           </div>
-        ) : rentalEventsError ? (
-          <div className="event-history-error" role="alert">
-            <p>{rentalEventsError}</p>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={fetchRentalEvents}
-            >
-              Coba lagi
-            </button>
-          </div>
-        ) : rentalEvents.length === 0 ? (
-          <div className="event-history-state">
-            <span className="event-empty-icon" aria-hidden="true">◷</span>
-            <h3>Belum ada event</h3>
-            <p>Event yang dibuat akan muncul di halaman ini.</p>
-          </div>
-        ) : (
-          <div className="table-wrapper">
-            <table className="rental-event-table">
-              <thead>
-                <tr>
-                  <th>Nama Event</th>
-                  <th>Nama Klien</th>
-                  <th>Tanggal Event</th>
-                  <th>Lokasi</th>
-                  <th>Rencana Pengembalian</th>
-                  <th>Status</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rentalEvents.map((rentalEvent) => (
-                  <tr key={rentalEvent.id}>
-                    <td className="rental-event-name">{rentalEvent.event_name}</td>
-                    <td>{rentalEvent.client_name}</td>
-                    <td>
-                      {formatDate(rentalEvent.start_date)}
-                      {rentalEvent.end_date !== rentalEvent.start_date &&
-                        ` – ${formatDate(rentalEvent.end_date)}`}
-                    </td>
-                    <td>{rentalEvent.event_location || '-'}</td>
-                    <td>{formatDate(rentalEvent.planned_return_date)}</td>
-                    <td>
-                      <span className={`status-badge rental-status-${rentalEvent.status}`}>
-                        {rentalEventStatuses[rentalEvent.status] || rentalEvent.status}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="secondary-button history-action-button"
-                        onClick={() => openRentalManageDialog(rentalEvent)}
-                      >
-                        Detail{canCreateTransactions ? ' / Kelola' : ''}
-                      </button>
-                    </td>
+
+          {rentalEventsLoading ? (
+            <div className="event-history-state" role="status">
+              <span className="event-loading-indicator" aria-hidden="true" />
+              <p>Memuat daftar event...</p>
+            </div>
+          ) : rentalEventsError ? (
+            <div className="event-history-error" role="alert">
+              <p>{rentalEventsError}</p>
+              <button type="button" className="secondary-button" onClick={fetchRentalEvents}>
+                Coba lagi
+              </button>
+            </div>
+          ) : monthRentalEvents.length === 0 ? (
+            <div className="event-history-state">
+              <span className="event-empty-icon" aria-hidden="true">◷</span>
+              <h3>Belum ada event di bulan ini</h3>
+              <p>Pilih bulan lain atau buat event baru.</p>
+            </div>
+          ) : filteredRentalEvents.length === 0 ? (
+            <div className="event-history-state">
+              <h3>Event tidak ditemukan</h3>
+              <p>Coba ubah kata pencarian.</p>
+            </div>
+          ) : (
+            <div className="table-wrapper event-rental-table">
+              <table className="rental-event-table">
+                <thead>
+                  <tr>
+                    <th>Rental</th>
+                    <th>Status</th>
+                    <th>Jumlah</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody>
+                  {filteredRentalEvents.map((rentalEvent) => {
+                    const eventItems = rentalEvent.rental_event_items || []
+                    const outgoing = eventItems.reduce(
+                      (sum, item) => sum + Number(item.quantity_out || 0),
+                      0
+                    )
+                    const quantity = outgoing || eventItems.reduce(
+                      (sum, item) => sum + Number(item.quantity_reserved || 0),
+                      0
+                    )
+                    return (
+                      <tr key={rentalEvent.id}>
+                        <td>
+                          <button
+                            type="button"
+                            className="rental-name-button"
+                            onClick={() => openRentalManageDialog(rentalEvent)}
+                          >
+                            {rentalEvent.event_name}
+                          </button>
+                          <small className="rental-event-meta">
+                            {rentalEvent.client_name} · {formatDate(rentalEvent.start_date)}
+                          </small>
+                        </td>
+                        <td>
+                          <span className={`status-badge rental-status-${rentalEvent.status}`}>
+                            {rentalEventStatuses[rentalEvent.status] || rentalEvent.status}
+                          </span>
+                        </td>
+                        <td className="rental-event-quantity">{formatNumber(quantity)} unit</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
     )
   }
 
   // HALAMAN LAPORAN
+  function handlePrintReport() {
+    setReportPrintDate(formatDate(new Date()))
+    window.requestAnimationFrame(() => window.print())
+  }
+
   function renderReportPage() {
     const incomingCount = transactions.filter(
       (item) =>
@@ -2040,8 +2568,6 @@ function App() {
       (item) => item.status === 'posted'
     ).length
 
-    const reportPrintDate = formatDate(new Date())
-
     return (
       <section className="table-section report-page">
         <div className="report-print-header">
@@ -2061,57 +2587,67 @@ function App() {
           <p>Tanggal cetak: {reportPrintDate}</p>
         </div>
 
-        <div className="section-heading">
-          <div>
-            <h2>Laporan Stok</h2>
-            <p>Ringkasan kondisi persediaan dan aktivitas transaksi.</p>
-          </div>
-          <button className="refresh-button" onClick={() => window.print()}>
-            Cetak Laporan
-          </button>
-        </div>
-
-        <section className="stats-grid">
-          <div className="stat-card">
-            <div className="stat-icon purple">▦</div>
+        <section className="report-overview-card">
+          <div className="section-heading report-overview-heading">
             <div>
-              <p>Total Jenis Barang Aktif</p>
-              <h2>{totalProducts}</h2>
+              <h2>Laporan Stok</h2>
+              <p>Ringkasan kondisi persediaan dan aktivitas transaksi.</p>
             </div>
+            <button
+              className="report-print-button"
+              type="button"
+              onClick={handlePrintReport}
+            >
+              Cetak Laporan
+            </button>
           </div>
 
-          <div className="stat-card">
-            <div className="stat-icon blue">▣</div>
-            <div>
-              <p>Total Stok</p>
-              <h2>{formatNumber(totalStock)}</h2>
+          <section className="stats-grid report-stats-grid">
+            <div className="stat-card report-stat-card report-stat-items">
+              <div className="stat-icon purple">▦</div>
+              <div>
+                <p>Total Jenis Barang Aktif</p>
+                <h2>{totalProducts}</h2>
+                <span>Barang aktif</span>
+              </div>
             </div>
-          </div>
 
-          <div className="stat-card">
-            <div className="stat-icon red">↓</div>
-            <div>
-              <p>Barang Keluar</p>
-              <h2>{outgoingCount}</h2>
-              <span>Transaksi diposting</span>
+            <div className="stat-card report-stat-card report-stat-stock">
+              <div className="stat-icon blue">▣</div>
+              <div>
+                <p>Total Stok</p>
+                <h2>{formatNumber(totalStock)}</h2>
+                <span>Akumulasi stok</span>
+              </div>
             </div>
+
+            <div className="stat-card report-stat-card report-stat-outgoing">
+              <div className="stat-icon red">↗</div>
+              <div>
+                <p>Barang Keluar</p>
+                <h2>{outgoingCount}</h2>
+                <span>Transaksi diposting</span>
+              </div>
+            </div>
+          </section>
+
+          <div className="report-summary">
+            <h3><span aria-hidden="true">▤</span> Ringkasan Transaksi</h3>
+            <p className="report-summary-incoming">Barang masuk: <strong>{incomingCount} transaksi</strong></p>
+            <p className="report-summary-outgoing">Barang keluar: <strong>{outgoingCount} transaksi</strong></p>
+            <p className="report-summary-return">Retur: <strong>{returnCount} transaksi</strong></p>
+            <p className="report-summary-posted">Transaksi berhasil diposting: <strong>{postedCount} transaksi</strong></p>
+            <p className="report-summary-cancelled">Transaksi dibatalkan: <strong>{cancelledCount} transaksi</strong></p>
+            <p className="report-summary-total">Total seluruh transaksi: <strong>{transactions.length} transaksi</strong></p>
           </div>
         </section>
 
-        <div className="report-summary">
-          <h3>Ringkasan Transaksi</h3>
-          <p>Barang masuk: <strong>{incomingCount}</strong> transaksi</p>
-          <p>Barang keluar: <strong>{outgoingCount}</strong> transaksi</p>
-          <p>Retur: <strong>{returnCount}</strong> transaksi</p>
-          <p>Transaksi berhasil diposting: <strong>{postedCount}</strong> transaksi</p>
-          <p>Transaksi dibatalkan: <strong>{cancelledCount}</strong> transaksi</p>
-          <p>Total seluruh transaksi: <strong>{transactions.length}</strong> transaksi</p>
-        </div>
-
-        <div className="section-heading">
-          <h2>Rekap Persediaan Barang</h2>
-        </div>
-        {renderProductTable(products)}
+        <section className="report-inventory-card">
+          <div className="section-heading">
+            <h2>Rekap Persediaan Barang</h2>
+          </div>
+          {renderProductTable(products)}
+        </section>
 
         <div className="report-print-footer">
           <span>APG StockTrack · PT. Anugrah Persada Gemilang</span>
@@ -3135,19 +3671,44 @@ function App() {
 
           {visibleMenuItems.map((item) => (
             <button
-              key={item.name}
+              key={`${item.name}-${item.label}`}
               type="button"
               className={`nav-item ${
-                activePage === item.name ? 'active' : ''
+                !item.action && activePage === item.name ? 'active' : ''
               }`}
-              data-menu={item.name}
-              onClick={() => changePage(item.name)}
+              data-menu={item.action ? item.label : item.name}
+              onClick={() => {
+                if (item.action === 'create-event') {
+                  openRentalCreateDialog()
+                  return
+                }
+                changePage(item.name)
+              }}
             >
               <span className="nav-icon">{item.icon}</span>
-              <span>{item.name}</span>
+              <span>{item.label}</span>
             </button>
           ))}
         </nav>
+
+        <div className="sidebar-recent">
+          <p>Aktivitas Terbaru <span aria-hidden="true">⌄</span></p>
+          {rentalEvents.slice(0, 8).map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              onClick={() => openRentalManageDialog(item)}
+            >
+              {item.event_name}
+            </button>
+          ))}
+          {rentalEvents.length === 0 && (
+            <>
+              <button type="button">Belum ada aktivitas</button>
+              <button type="button">Tambahkan event baru</button>
+            </>
+          )}
+        </div>
 
         <div className="sidebar-account">
           <div className="sidebar-account-name">
@@ -3172,7 +3733,7 @@ function App() {
         </div>
       </aside>
 
-      <main className={`main-content ${activePage === 'Dashboard' ? 'dashboard-main' : ''}`}>
+      <main className={`main-content ${activePage === 'Dashboard' ? 'dashboard-main' : ''} ${activePage === 'Transaksi Stok' ? 'transaction-main' : ''} ${activePage === 'Data Barang' ? 'product-main' : ''}`}>
         <header className="topbar">
           <div>
             <p className="breadcrumb">Menu / {activePage}</p>
