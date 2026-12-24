@@ -10,6 +10,7 @@ const menuItems = [
   { name: 'Riwayat Transaksi', label: 'Riwayat Transaksi', icon: '↓' },
   { name: 'Laporan', label: 'Laporan', icon: '▥' },
   { name: 'Riwayat Aktivitas', label: 'Riwayat Aktivitas', icon: '◈' },
+  { name: 'Persetujuan Akun', label: 'Persetujuan Akun', icon: '✓', adminOnly: true },
 ]
 
 const formatNumber = (value) =>
@@ -63,6 +64,17 @@ function App() {
   const [passwordResetLoading, setPasswordResetLoading] = useState(false)
   const [loginEmail, setLoginEmail] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
+  const [authMode, setAuthMode] = useState('login')
+  const [registerName, setRegisterName] = useState('')
+  const [registerEmail, setRegisterEmail] = useState('')
+  const [registerPassword, setRegisterPassword] = useState('')
+  const [registerConfirmPassword, setRegisterConfirmPassword] = useState('')
+  const [otpCode, setOtpCode] = useState('')
+  const [otpEmail, setOtpEmail] = useState('')
+  const [pendingRegistrations, setPendingRegistrations] = useState([])
+  const [pendingRegistrationsLoading, setPendingRegistrationsLoading] = useState(false)
+  const [approvalRoles, setApprovalRoles] = useState({})
+  const [approvalActionUserId, setApprovalActionUserId] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authNotice, setAuthNotice] = useState('')
@@ -394,7 +406,7 @@ function App() {
 
       const { data, error: profileError } = await supabase
         .from('profiles')
-        .select('user_id, full_name, role, must_change_password')
+        .select('user_id, full_name, role, must_change_password, approval_status')
         .eq('user_id', sessionUserId)
         .maybeSingle()
 
@@ -403,6 +415,29 @@ function App() {
       if (profileError) {
         setProfile(null)
         setAuthError(`Gagal membaca profil akun: ${profileError.message}`)
+        setLoading(false)
+        setProfileLoading(false)
+        return
+      }
+
+      if (data?.approval_status === 'pending') {
+        setProfile(null)
+        setProducts([])
+        setTransactions([])
+        setAuthNotice('Email berhasil diverifikasi. Akun kamu sedang menunggu persetujuan Admin.')
+        setAuthError('')
+        await supabase.auth.signOut()
+        setLoading(false)
+        setProfileLoading(false)
+        return
+      }
+
+      if (data?.approval_status === 'rejected') {
+        setProfile(null)
+        setProducts([])
+        setTransactions([])
+        setAuthError('Pendaftaran akun belum disetujui. Silakan hubungi administrator APG StockTrack.')
+        await supabase.auth.signOut()
         setLoading(false)
         setProfileLoading(false)
         return
@@ -446,6 +481,7 @@ function App() {
   const canCreateTransactions = role === 'admin' || role === 'staff'
 
   const visibleMenuItems = menuItems.filter((item) => {
+    if (item.adminOnly) return isAdmin
     if (item.name === 'Transaksi Stok' || item.action === 'create-event') {
       return canCreateTransactions
     }
@@ -465,8 +501,212 @@ function App() {
 
     if (loginError) setAuthError(loginError.message)
     else setLoginPassword('')
-
     setAuthSaving(false)
+  }
+
+  async function handleRegister(event) {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    const email = registerEmail.trim().toLowerCase()
+
+    if (!registerName.trim()) {
+      setAuthError('Nama lengkap wajib diisi.')
+      return
+    }
+    if (registerPassword.length < 8) {
+      setAuthError('Password minimal 8 karakter.')
+      return
+    }
+    if (!/[a-z]/.test(registerPassword) || !/[A-Z]/.test(registerPassword) ||
+        !/[0-9]/.test(registerPassword) || !/[^A-Za-z0-9]/.test(registerPassword)) {
+      setAuthError('Password harus mengandung huruf kecil, huruf besar, angka, dan simbol.')
+      return
+    }
+    if (registerPassword !== registerConfirmPassword) {
+      setAuthError('Konfirmasi password tidak cocok.')
+      return
+    }
+
+    setAuthSaving(true)
+    try {
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email,
+        password: registerPassword,
+        options: { data: { full_name: registerName.trim() } },
+      })
+      if (signUpError) throw signUpError
+      if (data?.user?.identities?.length === 0) {
+        throw new Error('Email ini sudah terdaftar. Silakan login atau gunakan email lain.')
+      }
+      if (data?.session) await supabase.auth.signOut()
+      setOtpEmail(email)
+      setOtpCode('')
+      setAuthMode('otp')
+      setAuthNotice(`Kode verifikasi telah dikirim ke ${email}. Periksa inbox atau folder spam.`)
+      setRegisterPassword('')
+      setRegisterConfirmPassword('')
+    } catch (err) {
+      setAuthError(err.message || 'Pendaftaran gagal. Silakan coba lagi.')
+    } finally {
+      setAuthSaving(false)
+    }
+  }
+
+  async function handleVerifyOtp(event) {
+    event.preventDefault()
+    setAuthError('')
+    setAuthNotice('')
+    if (!/^\d{8}$/.test(otpCode.trim())) {
+      setAuthError('Masukkan kode OTP 8 digit dari email.')
+      return
+    }
+    setAuthSaving(true)
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: otpEmail,
+        token: otpCode.trim(),
+        type: 'signup',
+      })
+      if (verifyError) throw verifyError
+      await supabase.auth.signOut()
+      setAuthMode('login')
+      setLoginEmail(otpEmail)
+      setAuthNotice('Email berhasil diverifikasi. Akun kamu menunggu persetujuan Admin sebelum dapat digunakan.')
+      setOtpCode('')
+    } catch (err) {
+      setAuthError(err.message || 'Verifikasi OTP gagal. Periksa kembali kodenya.')
+    } finally {
+      setAuthSaving(false)
+    }
+  }
+
+  async function handleResendOtp() {
+    setAuthError('')
+    setAuthNotice('')
+    setAuthSaving(true)
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: otpEmail,
+      })
+      if (resendError) throw resendError
+      setAuthNotice(`Kode OTP baru telah dikirim ke ${otpEmail}.`)
+    } catch (err) {
+      setAuthError(err.message || 'Gagal mengirim ulang kode OTP.')
+    } finally {
+      setAuthSaving(false)
+    }
+  }
+
+  async function fetchPendingRegistrations() {
+    if (!isAdmin) return
+    setPendingRegistrationsLoading(true)
+    setError('')
+    try {
+      const { data, error: pendingError } = await supabase.rpc('get_pending_registrations')
+      if (pendingError) throw pendingError
+      setPendingRegistrations(data || [])
+      setApprovalRoles((previous) => {
+        const next = { ...previous }
+        ;(data || []).forEach((item) => { if (!next[item.user_id]) next[item.user_id] = 'viewer' })
+        return next
+      })
+    } catch (err) {
+      setError(`Gagal memuat pendaftaran: ${err.message}`)
+    } finally {
+      setPendingRegistrationsLoading(false)
+    }
+  }
+
+  async function handleApproveRegistration(userId) {
+    if (!isAdmin || approvalActionUserId) return
+    setApprovalActionUserId(userId)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: approveError } = await supabase.rpc('approve_user_registration', {
+        p_user_id: userId,
+        p_role: approvalRoles[userId] || 'viewer',
+      })
+      if (approveError) throw approveError
+      setSuccess('Pendaftaran berhasil disetujui.')
+      await fetchPendingRegistrations()
+    } catch (err) {
+      setError(`Gagal menyetujui pendaftaran: ${err.message}`)
+    } finally {
+      setApprovalActionUserId('')
+    }
+  }
+
+  async function handleRejectRegistration(userId) {
+    if (!isAdmin || approvalActionUserId) return
+    const confirmed = window.confirm('Tolak pendaftaran akun ini?')
+    if (!confirmed) return
+    setApprovalActionUserId(userId)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: rejectError } = await supabase.rpc('reject_user_registration', {
+        p_user_id: userId,
+      })
+      if (rejectError) throw rejectError
+      setSuccess('Pendaftaran berhasil ditolak.')
+      await fetchPendingRegistrations()
+    } catch (err) {
+      setError(`Gagal menolak pendaftaran: ${err.message}`)
+    } finally {
+      setApprovalActionUserId('')
+    }
+  }
+
+  function renderAccountApprovalPage() {
+    return (
+      <section className="approval-page">
+        <div className="approval-page-heading">
+          <div>
+            <h2>Pendaftaran Menunggu Persetujuan</h2>
+            <p>Periksa akun yang sudah memverifikasi email, lalu tentukan role sebelum menyetujui.</p>
+          </div>
+          <button type="button" className="secondary-button" onClick={fetchPendingRegistrations} disabled={pendingRegistrationsLoading}>
+            {pendingRegistrationsLoading ? 'Memuat...' : '↻ Refresh'}
+          </button>
+        </div>
+        {pendingRegistrationsLoading ? (
+          <div className="approval-empty">Memuat daftar pendaftaran...</div>
+        ) : pendingRegistrations.length === 0 ? (
+          <div className="approval-empty">Belum ada pendaftaran yang menunggu persetujuan.</div>
+        ) : (
+          <div className="approval-list">
+            {pendingRegistrations.map((item) => (
+              <article className="approval-card" key={item.user_id}>
+                <div className="approval-user-info">
+                  <strong>{item.full_name || 'Pengguna Baru'}</strong>
+                  <span>{item.email}</span>
+                  <small>Daftar: {formatDate(item.created_at)}</small>
+                </div>
+                <div className="approval-actions">
+                  <label>
+                    Role akun
+                    <select value={approvalRoles[item.user_id] || 'viewer'} onChange={(event) => setApprovalRoles((previous) => ({ ...previous, [item.user_id]: event.target.value }))}>
+                      <option value="viewer">Viewer</option>
+                      <option value="staff">Staff</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </label>
+                  <button type="button" className="primary-button" onClick={() => handleApproveRegistration(item.user_id)} disabled={Boolean(approvalActionUserId)}>
+                    {approvalActionUserId === item.user_id ? 'Memproses...' : 'Setujui'}
+                  </button>
+                  <button type="button" className="danger-button" onClick={() => handleRejectRegistration(item.user_id)} disabled={Boolean(approvalActionUserId)}>
+                    Tolak
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    )
   }
 
   async function handleUpdatePassword(event) {
@@ -619,6 +859,7 @@ function App() {
     closeModal()
     if (page === 'Riwayat Event') fetchRentalEvents()
     if (page === 'Riwayat Aktivitas') fetchActivityLogs()
+    if (page === 'Persetujuan Akun' && isAdmin) fetchPendingRegistrations()
   }
 
   function openRentalCreateDialog() {
@@ -3374,6 +3615,7 @@ function App() {
     'Riwayat Event': renderEventHistoryPage,
     'Riwayat Aktivitas': renderActivityHistoryPage,
     Laporan: renderReportPage,
+    'Persetujuan Akun': renderAccountApprovalPage,
   }
   const pageTitle =
     activePage === 'Riwayat Event' ? 'Daftar Event' : activePage
@@ -3540,111 +3782,53 @@ function App() {
         </section>
 
         <div className="auth-form-panel">
-          <form className="auth-card auth-login-card" onSubmit={handleLogin}>
-            <div className="auth-login-brand">
-              <p className="auth-description">
-                Masuk dengan akun APG StockTrack yang sudah terdaftar.
-              </p>
-            </div>
-
-            {authError && (
-              <div className="error-message auth-error" role="alert">
-                {authError}
+          {authMode === 'otp' ? (
+            <form className="auth-card auth-login-card" onSubmit={handleVerifyOtp}>
+              <div className="auth-login-brand">
+                <h2>Verifikasi Email</h2>
+                <p className="auth-description">Masukkan kode OTP 8 digit yang dikirim ke {otpEmail}.</p>
               </div>
-            )}
-
-            {authNotice && (
-              <div className="success-message" role="status">
-                {authNotice}
+              {authError && <div className="error-message auth-error" role="alert">{authError}</div>}
+              {authNotice && <div className="success-message" role="status">{authNotice}</div>}
+              <div className="auth-field auth-field-compact">
+                <label className="auth-field-label" htmlFor="signup-otp">Kode OTP</label>
+                <span className="auth-input-wrap"><input id="signup-otp" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={8} value={otpCode} onChange={(event) => setOtpCode(event.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="8 digit kode OTP" required /></span>
               </div>
-            )}
-
-            {session ? (
-              <button
-                className="auth-submit"
-                type="button"
-                onClick={handleLogout}
-                disabled={authSaving}
-              >
-                Keluar dari akun ini
-              </button>
-            ) : (
-              <>
-                <div className="auth-field auth-field-compact">
-                  <label className="auth-field-label" htmlFor="login-email">
-                    Email
-                  </label>
-                  <span className="auth-input-wrap">
-                    <svg
-                      className="auth-input-icon"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <rect x="3" y="5" width="18" height="14" rx="3" />
-                      <path d="m4 7 8 6 8-6" />
-                    </svg>
-                    <input
-                      id="login-email"
-                      type="email"
-                      value={loginEmail}
-                      onChange={(event) => setLoginEmail(event.target.value)}
-                      placeholder="Email"
-                      autoComplete="username"
-                      required
-                    />
-                  </span>
-                </div>
-
-                <div className="auth-field auth-field-compact">
-                  <label className="auth-field-label" htmlFor="login-password">
-                    Password
-                  </label>
-                  <span className="auth-input-wrap">
-                    <svg
-                      className="auth-input-icon"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <rect x="4" y="10" width="16" height="11" rx="2.5" />
-                      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-                      <path d="M12 14v3" />
-                    </svg>
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={loginPassword}
-                      onChange={(event) => setLoginPassword(event.target.value)}
-                      placeholder="Password"
-                      autoComplete="current-password"
-                      required
-                    />
-                    <button
-                      type="button"
-                      className="auth-password-toggle"
-                      onClick={() => setShowPassword((visible) => !visible)}
-                      aria-label={
-                        showPassword
-                          ? 'Sembunyikan password'
-                          : 'Tampilkan password'
-                      }
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" />
-                        <circle cx="12" cy="12" r="2.5" />
-                      </svg>
-                    </button>
-                  </span>
-                </div>
-
-                <button className="auth-submit" type="submit" disabled={authSaving}>
-                  {authSaving ? 'Memproses...' : 'Masuk'}
-                </button>
-                <p className="auth-footnote">
-                  Jika belum memiliki akses, hubungi administrator.
-                </p>
-              </>
-            )}
-          </form>
+              <button className="auth-submit" type="submit" disabled={authSaving}>{authSaving ? 'Memverifikasi...' : 'Verifikasi Email'}</button>
+              <button className="auth-text-button" type="button" onClick={handleResendOtp} disabled={authSaving}>Kirim ulang kode OTP</button>
+              <button className="auth-text-button" type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Kembali ke Login</button>
+            </form>
+          ) : authMode === 'register' ? (
+            <form className="auth-card auth-login-card" onSubmit={handleRegister}>
+              <div className="auth-login-brand"><h2>Buat Akun</h2><p className="auth-description">Daftar menggunakan email aktif. Akun perlu diverifikasi dan disetujui Admin.</p></div>
+              {authError && <div className="error-message auth-error" role="alert">{authError}</div>}
+              {authNotice && <div className="success-message" role="status">{authNotice}</div>}
+              <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="register-name">Nama Lengkap</label><span className="auth-input-wrap"><input id="register-name" type="text" value={registerName} onChange={(event) => setRegisterName(event.target.value)} placeholder="Nama lengkap" autoComplete="name" required /></span></div>
+              <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="register-email">Email</label><span className="auth-input-wrap"><input id="register-email" type="email" value={registerEmail} onChange={(event) => setRegisterEmail(event.target.value)} placeholder="Email aktif" autoComplete="email" required /></span></div>
+              <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="register-password">Password</label><span className="auth-input-wrap"><input id="register-password" type="password" value={registerPassword} onChange={(event) => setRegisterPassword(event.target.value)} placeholder="Minimal 8 karakter" autoComplete="new-password" minLength={8} required /></span></div>
+              <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="register-confirm-password">Konfirmasi Password</label><span className="auth-input-wrap"><input id="register-confirm-password" type="password" value={registerConfirmPassword} onChange={(event) => setRegisterConfirmPassword(event.target.value)} placeholder="Ulangi password" autoComplete="new-password" minLength={8} required /></span></div>
+              <button className="auth-submit" type="submit" disabled={authSaving}>{authSaving ? 'Mengirim...' : 'Daftar dan Kirim OTP'}</button>
+              <p className="auth-footnote">Role awal ditetapkan sebagai Viewer dan hanya Admin yang dapat mengubahnya.</p>
+              <button className="auth-text-button" type="button" onClick={() => { setAuthMode('login'); setAuthError(''); setAuthNotice('') }}>Sudah punya akun? Masuk</button>
+            </form>
+          ) : (
+            <form className="auth-card auth-login-card" onSubmit={handleLogin}>
+              <div className="auth-login-brand"><h2>Masuk</h2><p className="auth-description">Masuk dengan akun APG StockTrack yang sudah terdaftar.</p></div>
+              {authError && <div className="error-message auth-error" role="alert">{authError}</div>}
+              {authNotice && <div className="success-message" role="status">{authNotice}</div>}
+              {session ? (
+                <button className="auth-submit" type="button" onClick={handleLogout} disabled={authSaving}>Keluar dari akun ini</button>
+              ) : (
+                <>
+                  <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="login-email">Email</label><span className="auth-input-wrap"><svg className="auth-input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m4 7 8 6 8-6" /></svg><input id="login-email" type="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="Email" autoComplete="username" required /></span></div>
+                  <div className="auth-field auth-field-compact"><label className="auth-field-label" htmlFor="login-password">Password</label><span className="auth-input-wrap"><svg className="auth-input-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.5" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /><path d="M12 14v3" /></svg><input id="login-password" type={showPassword ? 'text' : 'password'} value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Password" autoComplete="current-password" required /><button type="button" className="auth-password-toggle" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.5" /></svg></button></span></div>
+                  <button className="auth-submit" type="submit" disabled={authSaving}>{authSaving ? 'Memproses...' : 'Masuk'}</button>
+                  <p className="auth-footnote">Belum punya akun? Daftar untuk meminta akses APG StockTrack.</p>
+                  <button className="auth-text-button" type="button" onClick={() => { setAuthMode('register'); setAuthError(''); setAuthNotice('') }}>Buat akun baru</button>
+                </>
+              )}
+            </form>
+          )}
         </div>
       </div>
     )
