@@ -4,10 +4,9 @@ import './App.css'
 
 const menuItems = [
   { name: 'Dashboard', label: 'Dashboard', icon: '▦' },
-  { name: 'Riwayat Event', label: 'Event Baru', icon: '+', action: 'create-event' },
   { name: 'Transaksi Stok', label: 'Transaksi Stok', icon: '⇄' },
   { name: 'Data Barang', label: 'Data Barang', icon: '⬡' },
-  { name: 'Riwayat Event', label: 'Riwayat Event', icon: '▣' },
+  { name: 'Riwayat Event', label: 'Daftar Event', icon: '▣' },
   { name: 'Riwayat Transaksi', label: 'Riwayat Transaksi', icon: '↓' },
   { name: 'Laporan', label: 'Laporan', icon: '▥' },
   { name: 'Riwayat Aktivitas', label: 'Riwayat Aktivitas', icon: '◈' },
@@ -83,10 +82,7 @@ function App() {
   const [rentalEventsLoading, setRentalEventsLoading] = useState(false)
   const [rentalEventsError, setRentalEventsError] = useState('')
   const [rentalEventSearch, setRentalEventSearch] = useState('')
-  const [rentalEventMonth, setRentalEventMonth] = useState(() => {
-    const now = new Date()
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  })
+  const [rentalEventMonth, setRentalEventMonth] = useState('')
   const [rentalDialog, setRentalDialog] = useState(null)
   const [rentalAction, setRentalAction] = useState('')
   const [rentalOutgoingQuantities, setRentalOutgoingQuantities] = useState({})
@@ -2403,6 +2399,15 @@ function App() {
                 aria-label="Filter bulan event"
               />
             </label>
+            {canCreateTransactions && (
+              <button
+                type="button"
+                className="event-add-button"
+                onClick={openRentalCreateDialog}
+              >
+                + Event Baru
+              </button>
+            )}
             <button
               type="button"
               className="event-export-button"
@@ -2448,16 +2453,8 @@ function App() {
 
         <section className="table-section event-history-section">
           <div className="event-section-heading">
-            <h2>Daftar Rental Aktif</h2>
-            {canCreateTransactions && (
-              <button
-                type="button"
-                className="event-add-button"
-                onClick={openRentalCreateDialog}
-              >
-                + Event Baru
-              </button>
-            )}
+            <h2>Daftar Event Aktif</h2>
+            <span className="event-count-badge">{monthRentalEvents.length} Event</span>
           </div>
 
           {rentalEventsLoading ? (
@@ -3378,6 +3375,8 @@ function App() {
     'Riwayat Aktivitas': renderActivityHistoryPage,
     Laporan: renderReportPage,
   }
+  const pageTitle =
+    activePage === 'Riwayat Event' ? 'Daftar Event' : activePage
 
   if (authInitializing) {
     return (
@@ -3736,9 +3735,9 @@ function App() {
       <main className={`main-content ${activePage === 'Dashboard' ? 'dashboard-main' : ''} ${activePage === 'Transaksi Stok' ? 'transaction-main' : ''} ${activePage === 'Data Barang' ? 'product-main' : ''}`}>
         <header className="topbar">
           <div>
-            <p className="breadcrumb">Menu / {activePage}</p>
+            <p className="breadcrumb">Menu / {pageTitle}</p>
             <h1>
-              {activePage}
+              {pageTitle}
               {activePage === 'Dashboard' && (
                 <span className="dashboard-title-sparkle" aria-hidden="true">
                   {' '}🎉

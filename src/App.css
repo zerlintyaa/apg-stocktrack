@@ -5135,3 +5135,95 @@ body {
 .sidebar > .navigation > .nav-item {
   flex-shrink: 0;
 }
+
+.event-add-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 45px;
+  min-width: 120px;
+  padding: 8px 14px;
+  border: 1px solid #0097d2;
+  border-radius: 8px;
+  background: #00a8e8;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.event-add-button:hover {
+  background: #078ec2;
+  box-shadow: 0 3px 9px rgba(0, 151, 210, 0.2);
+}
+
+.event-add-button:focus-visible {
+  outline: 3px solid rgba(0, 168, 232, 0.25);
+  outline-offset: 2px;
+}
+
+.event-dashboard-toolbar {
+  border-color: #bae0fd;
+  background: #eaf6ff;
+}
+
+.event-toolbar-actions {
+  gap: 10px;
+}
+
+.event-stat-grid {
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.event-stat-card {
+  min-height: 114px;
+  padding: 18px 22px;
+}
+
+.event-section-heading {
+  gap: 12px;
+}
+
+.event-count-badge {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border: 1px solid #cce5f6;
+  border-radius: 999px;
+  background: #eaf6ff;
+  color: #21658b;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.event-history-state {
+  min-height: 230px;
+  padding: 32px 20px;
+  row-gap: 4px;
+}
+
+.event-history-state h3 {
+  margin-top: 8px;
+}
+
+.event-history-state p {
+  margin-top: 4px;
+}
+
+.event-empty-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #eaf6ff;
+  color: #3278d4;
+  box-shadow: 0 0 0 6px #f4faff;
+}
+
+@media (max-width: 600px) {
+  .event-add-button {
+    flex: 1 1 145px;
+    min-width: 0;
+  }
+}
