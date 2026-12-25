@@ -24,39 +24,6 @@ const formatDate = (value) => {
   })
 }
 
-function getRentalEventNameFromOutgoingTransaction(transaction) {
-  if (!/^EVT-OUT-/i.test(String(transaction?.transaction_code || ''))) {
-    return null
-  }
-
-  const note = String(transaction.notes || '')
-  const match = note.match(/\bevent\b\s*[:#=-]?\s*(.+)$/i)
-  return match?.[1]?.trim().replace(/^[\s:;,#=-]+/, '') || null
-}
-
-function isCancelledRentalEventTransaction(transaction, eventName) {
-  if (
-    transaction.status !== 'cancelled' ||
-    !/^EVT-OUT-/i.test(String(transaction.transaction_code || ''))
-  ) {
-    return false
-  }
-
-  const normalize = (value) =>
-    String(value || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim()
-  const normalizedNote = normalize(transaction.notes)
-  const normalizedEventName = normalize(eventName)
-  return Boolean(
-    normalizedEventName &&
-      normalizedNote.includes(`event ${normalizedEventName}`)
-  )
-}
-
 function getStoredReadNotificationKeys(userId) {
   if (!userId || typeof window === 'undefined') return new Set()
 
@@ -86,6 +53,18 @@ function App() {
   const [profile, setProfile] = useState(null)
   const [authInitializing, setAuthInitializing] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
+  const [profileNewPassword, setProfileNewPassword] = useState('')
+  const [profileConfirmPassword, setProfileConfirmPassword] = useState('')
+  const [profilePasswordLoading, setProfilePasswordLoading] = useState(false)
+  const [profilePasswordMessage, setProfilePasswordMessage] = useState('')
+  const [profilePasswordError, setProfilePasswordError] = useState('')
+  const [profileNameDraft, setProfileNameDraft] = useState('')
+  const [profileNameSaving, setProfileNameSaving] = useState(false)
+  const [profileNameMessage, setProfileNameMessage] = useState('')
+  const [profileNameError, setProfileNameError] = useState('')
+  const [avatarUploading, setAvatarUploading] = useState(false)
+  const [avatarError, setAvatarError] = useState('')
+  const [showAccountMenu, setShowAccountMenu] = useState(false)
   const [authSaving, setAuthSaving] = useState(false)
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => {
     if (typeof window === 'undefined') return false
@@ -446,7 +425,7 @@ function App() {
 
       const { data, error: profileError } = await supabase
         .from('profiles')
-        .select('user_id, full_name, role, must_change_password')
+        .select('user_id, full_name, role, must_change_password, avatar_url')
         .eq('user_id', sessionUserId)
         .maybeSingle()
 
@@ -473,6 +452,7 @@ function App() {
       }
 
       setProfile(data)
+      setProfileNameDraft(data.full_name || '')
       try {
         await Promise.all([fetchProducts(), fetchTransactions()])
       } catch (err) {
@@ -954,11 +934,30 @@ function App() {
     setSuccess('')
   }
 
-  function openRentalManageDialog(rentalEvent) {
+  function openRentalManageDialog(rentalEvent, initialAction = '') {
     setRentalDialog({ type: 'manage', event: rentalEvent })
-    setRentalAction('')
+    setRentalAction(initialAction)
     setRentalOutgoingQuantities({})
     setRentalReturnQuantities({})
+    setError('')
+    setSuccess('')
+  }
+
+  function openRentalEditDialog(rentalEvent) {
+    if (!canCreateTransactions || !rentalEvent || rentalEvent.status !== 'pending') return
+
+    setRentalEventForm({
+      event_name: rentalEvent.event_name || '',
+      client_name: rentalEvent.client_name || '',
+      event_location: rentalEvent.event_location || '',
+      start_date: rentalEvent.start_date || '',
+      end_date: rentalEvent.end_date || '',
+      planned_return_date: rentalEvent.planned_return_date || '',
+      notes: rentalEvent.notes || '',
+      items: [],
+    })
+    setRentalDialog({ type: 'edit', event: rentalEvent })
+    setRentalAction('')
     setError('')
     setSuccess('')
   }
@@ -1112,6 +1111,62 @@ function App() {
     }
   }
 
+  async function handleUpdateRentalEvent(event) {
+    event.preventDefault()
+    const rentalEvent = rentalDialog?.event
+    if (!canCreateTransactions || saving || !rentalEvent || rentalEvent.status !== 'pending') return
+
+    const {
+      event_name,
+      client_name,
+      start_date,
+      end_date,
+      planned_return_date: plannedReturnDate,
+    } = rentalEventForm
+
+    if (!event_name.trim() || !client_name.trim()) {
+      setError('Nama event dan nama klien wajib diisi.')
+      return
+    }
+    if (!start_date || !end_date || !plannedReturnDate || end_date < start_date || plannedReturnDate < end_date) {
+      setError('Periksa kembali tanggal event dan rencana pengembalian.')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const { data: updatedEvent, error: updateError } = await supabase
+        .from('rental_events')
+        .update({
+          event_name: event_name.trim(),
+          client_name: client_name.trim(),
+          event_location: rentalEventForm.event_location.trim() || null,
+          start_date,
+          end_date,
+          planned_return_date: plannedReturnDate,
+          notes: rentalEventForm.notes.trim() || null,
+        })
+        .eq('id', rentalEvent.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
+
+      if (updateError) throw updateError
+      if (!updatedEvent) throw new Error('Event tidak ditemukan atau statusnya sudah berubah. Muat ulang daftar event lalu coba lagi.')
+
+      setRentalDialog(null)
+      setSuccess(`Informasi event "${event_name.trim()}" berhasil diperbarui.`)
+      const eventsLoaded = await fetchRentalEvents()
+      if (!eventsLoaded) setError('Event diperbarui, tetapi daftar event gagal dimuat ulang.')
+    } catch (err) {
+      setError(`Gagal memperbarui event: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function handleConfirmRentalEvent(rentalEvent) {
     if (!canCreateTransactions || saving || rentalEvent.status !== 'pending') {
       return
@@ -1134,6 +1189,44 @@ function App() {
       }
     } catch (err) {
       setError(`Gagal mengonfirmasi reservasi: ${err.message}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleCancelRentalEvent(rentalEvent) {
+    if (
+      !canCreateTransactions ||
+      saving ||
+      !rentalEvent ||
+      !['pending', 'confirmed', 'ongoing'].includes(rentalEvent.status)
+    ) {
+      return
+    }
+
+    const confirmed = window.confirm(
+      `Batalkan seluruh event "${rentalEvent.event_name}"? Event akan tetap tersimpan di Daftar Event dengan status Cancelled. Jika masih ada barang keluar yang belum dipertanggungjawabkan, sistem akan menolak pembatalan agar stok tidak berubah secara keliru.`
+    )
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const { error: cancelError } = await supabase.rpc(
+        'cancel_rental_event',
+        { p_event_id: rentalEvent.id }
+      )
+      if (cancelError) throw cancelError
+
+      setRentalDialog(null)
+      setSuccess(`Event "${rentalEvent.event_name}" berhasil dibatalkan.`)
+      const eventsLoaded = await fetchRentalEvents()
+      if (!eventsLoaded) {
+        setError('Event berhasil dibatalkan, tetapi daftar event gagal dimuat ulang.')
+      }
+    } catch (err) {
+      setError(`Gagal membatalkan event: ${err.message}`)
     } finally {
       setSaving(false)
     }
@@ -1556,95 +1649,6 @@ function App() {
     setSelectedHistoryTransaction(null)
   }
 
-  async function handleCancelTransaction(transaction) {
-    if (!isAdmin || !transaction || transaction.status !== 'posted' || saving) {
-      return
-    }
-
-    const confirmed = window.confirm(
-      `Batalkan transaksi ${transaction.transaction_code}? Stok barang pada transaksi ini akan dikembalikan otomatis.`
-    )
-
-    if (!confirmed) return
-
-    setSaving(true)
-    setError('')
-    setSuccess('')
-
-    try {
-      const { data, error: cancelError } = await supabase
-        .from('stock_transactions')
-        .update({ status: 'cancelled' })
-        .eq('id', transaction.id)
-        .eq('status', 'posted')
-        .select('id, status')
-        .maybeSingle()
-
-      if (cancelError) throw cancelError
-      if (!data) {
-        throw new Error(
-          'Transaksi tidak berubah. Pastikan transaksi masih berstatus posted dan akun memiliki izin Admin.'
-        )
-      }
-
-      const rentalEventName = getRentalEventNameFromOutgoingTransaction(transaction)
-      let rentalEventWarning = ''
-      let rentalEventCancelled = false
-
-      if (rentalEventName) {
-        const { data: matchingEvents, error: eventLookupError } = await supabase
-          .from('rental_events')
-          .select('id, status')
-          .eq('event_name', rentalEventName)
-
-        if (eventLookupError) {
-          rentalEventWarning = `Transaksi dibatalkan, tetapi status event "${rentalEventName}" gagal diperbarui: ${eventLookupError.message}`
-        } else if (matchingEvents.length !== 1) {
-          rentalEventWarning =
-            `Transaksi dibatalkan, tetapi event "${rentalEventName}" tidak dapat diidentifikasi secara unik.`
-        } else if (matchingEvents[0].status === 'cancelled') {
-          rentalEventCancelled = true
-        } else {
-          const { data: updatedEvent, error: eventUpdateError } = await supabase
-            .from('rental_events')
-            .update({ status: 'cancelled' })
-            .eq('id', matchingEvents[0].id)
-            .eq('status', matchingEvents[0].status)
-            .select('id')
-            .maybeSingle()
-
-          if (eventUpdateError) {
-            rentalEventWarning = `Transaksi dibatalkan, tetapi status event "${rentalEventName}" gagal diperbarui: ${eventUpdateError.message}`
-          } else if (!updatedEvent) {
-            rentalEventWarning =
-              `Transaksi dibatalkan, tetapi status event "${rentalEventName}" berubah dan perlu diperiksa.`
-          } else {
-            rentalEventCancelled = true
-          }
-        }
-      } else if (/^EVT-OUT-/i.test(String(transaction.transaction_code || ''))) {
-        rentalEventWarning =
-          'Transaksi dibatalkan, tetapi nama event tidak dapat diidentifikasi dari catatan transaksi.'
-      }
-
-      setSuccess(
-        rentalEventCancelled
-          ? `Transaksi dan event "${rentalEventName}" berhasil dibatalkan. Stok telah disesuaikan otomatis.`
-          : `Transaksi ${transaction.transaction_code} berhasil dibatalkan. Stok barang telah disesuaikan otomatis.`
-      )
-      closeTransactionDetail()
-      await Promise.all([
-        fetchProducts(),
-        fetchTransactions(),
-        fetchRentalEvents(),
-      ])
-      if (rentalEventWarning) setError(rentalEventWarning)
-    } catch (err) {
-      setError(`Gagal membatalkan transaksi: ${err.message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
 
   // MEMBUAT TRANSAKSI STOK
   async function handleCreateTransaction(event) {
@@ -2588,16 +2592,6 @@ function App() {
                           >
                             Detail
                           </button>
-                          {isAdmin && transaction.status === 'posted' && (
-                            <button
-                              type="button"
-                              className="danger-button history-action-button"
-                              onClick={() => handleCancelTransaction(transaction)}
-                              disabled={saving}
-                            >
-                              Batalkan
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -2872,13 +2866,9 @@ function App() {
   function renderEventHistoryPage() {
     const monthStart = rentalEventMonth ? `${rentalEventMonth}-01` : ''
     const monthEnd = rentalEventMonth ? `${rentalEventMonth}-31` : ''
+    // Event yang dibatalkan tetap ditampilkan sebagai riwayat dengan status Cancelled.
+    // Status cancelled tidak boleh menjadi alasan untuk menyembunyikan event.
     const monthRentalEvents = rentalEvents.filter((item) => {
-      if (String(item.status || '').toLowerCase() === 'cancelled') return false
-      if (transactions.some((transaction) =>
-        isCancelledRentalEventTransaction(transaction, item.event_name)
-      )) {
-        return false
-      }
       if (!rentalEventMonth) return true
       const eventStart = item.start_date || ''
       const eventEnd = item.end_date || eventStart
@@ -3105,6 +3095,7 @@ function App() {
                     <th>Rental</th>
                     <th>Status</th>
                     <th>Jumlah</th>
+                    <th>Aksi</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3138,6 +3129,54 @@ function App() {
                           </span>
                         </td>
                         <td className="rental-event-quantity">{formatNumber(quantity)} unit</td>
+                        <td>
+                          <div className="rental-row-actions">
+                            <button
+                              type="button"
+                              className="secondary-button rental-row-action"
+                              onClick={() => openRentalManageDialog(rentalEvent)}
+                            >
+                              Detail
+                            </button>
+                            {canCreateTransactions && rentalEvent.status === 'pending' && (
+                              <button
+                                type="button"
+                                className="secondary-button rental-row-action"
+                                onClick={() => openRentalEditDialog(rentalEvent)}
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {canCreateTransactions && ['confirmed', 'ongoing'].includes(rentalEvent.status) && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="secondary-button rental-row-action"
+                                  onClick={() => openRentalManageDialog(rentalEvent, 'outgoing')}
+                                >
+                                  Barang Keluar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="secondary-button rental-row-action"
+                                  onClick={() => openRentalManageDialog(rentalEvent, 'return')}
+                                >
+                                  Pengembalian
+                                </button>
+                              </>
+                            )}
+                            {canCreateTransactions && ['pending', 'confirmed', 'ongoing'].includes(rentalEvent.status) && (
+                              <button
+                                type="button"
+                                className="danger-button rental-row-action"
+                                onClick={() => handleCancelRentalEvent(rentalEvent)}
+                                disabled={saving}
+                              >
+                                Batalkan Event
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     )
                   })}
@@ -3511,6 +3550,7 @@ function App() {
     if (!rentalDialog) return null
 
     const isCreating = rentalDialog.type === 'create'
+    const isEditing = rentalDialog.type === 'edit'
     const rentalEvent = rentalDialog.event
     const rentalItems = rentalEvent?.rental_event_items || []
     const editableStatus =
@@ -3533,12 +3573,14 @@ function App() {
           <div className="modal-header">
             <div>
               <h2 id="rental-event-dialog-title">
-                {isCreating ? 'Tambah Event' : rentalEvent.event_name}
+                {isCreating ? 'Tambah Event' : isEditing ? 'Edit Informasi Event' : rentalEvent.event_name}
               </h2>
               <p>
                 {isCreating
                   ? 'Isi data event, klien, dan perlengkapan yang disewa.'
-                  : `${rentalEvent.client_name} · ${rentalEventStatuses[rentalEvent.status] || rentalEvent.status}`}
+                  : isEditing
+                    ? 'Perubahan informasi hanya tersedia selama event berstatus Pending.'
+                    : `${rentalEvent.client_name} · ${rentalEventStatuses[rentalEvent.status] || rentalEvent.status}`}
               </p>
             </div>
             <button
@@ -3558,8 +3600,8 @@ function App() {
             </div>
           )}
 
-          {isCreating ? (
-            <form className="rental-form" onSubmit={handleCreateRentalEvent}>
+          {(isCreating || isEditing) ? (
+            <form className="rental-form" onSubmit={isCreating ? handleCreateRentalEvent : handleUpdateRentalEvent}>
               <div className="rental-form-grid">
                 <label>
                   Nama Event
@@ -3622,6 +3664,7 @@ function App() {
                 </label>
               </div>
 
+              {isCreating && <>
               <div className="rental-items-heading">
                 <div>
                   <h3>Perlengkapan</h3>
@@ -3692,6 +3735,7 @@ function App() {
                   )
                 })}
               </div>
+              </>}
 
               <label>
                 Catatan
@@ -3705,12 +3749,13 @@ function App() {
               </label>
 
               <p className="form-note">
-                Event akan dibuat dengan status Pending. Ketersediaan stok dan
-                bentrok reservasi diperiksa saat reservasi dikonfirmasi.
+                {isCreating
+                  ? 'Event akan dibuat dengan status Pending. Ketersediaan stok dan bentrok reservasi diperiksa saat reservasi dikonfirmasi.'
+                  : 'Perlengkapan event tidak diubah dari formulir ini agar pencadangan dan perhitungan stok tetap aman.'}
               </p>
               <div className="modal-actions">
                 <button type="submit" className="primary-button" disabled={saving}>
-                  {saving ? 'Menyimpan...' : 'Simpan Event'}
+                  {saving ? 'Menyimpan...' : isCreating ? 'Simpan Event' : 'Simpan Perubahan'}
                 </button>
                 <button
                   type="button"
@@ -3782,7 +3827,11 @@ function App() {
                           </td>
                           <td>{formatNumber(item.quantity_reserved)} {item.products?.unit || ''}</td>
                           <td>{formatNumber(item.quantity_out)} {item.products?.unit || ''}</td>
-                          <td>{formatNumber(Math.max(0, remainingToReturn))} {item.products?.unit || ''}</td>
+                          <td>
+                            {rentalEvent.status === 'cancelled'
+                              ? 'Tidak berlaku'
+                              : `${formatNumber(Math.max(0, remainingToReturn))} ${item.products?.unit || ''}`}
+                          </td>
                         </tr>
                       )
                     })}
@@ -3802,31 +3851,6 @@ function App() {
                     disabled={saving}
                   >
                     {saving ? 'Memproses...' : 'Konfirmasi Reservasi'}
-                  </button>
-                </div>
-              )}
-
-              {canCreateTransactions && editableStatus && (
-                <div className="rental-workflow-actions">
-                  <button
-                    type="button"
-                    className={`secondary-button ${rentalAction === 'outgoing' ? 'selected' : ''}`}
-                    onClick={() => {
-                      setRentalAction(rentalAction === 'outgoing' ? '' : 'outgoing')
-                      setError('')
-                    }}
-                  >
-                    Catat Barang Keluar
-                  </button>
-                  <button
-                    type="button"
-                    className={`secondary-button ${rentalAction === 'return' ? 'selected' : ''}`}
-                    onClick={() => {
-                      setRentalAction(rentalAction === 'return' ? '' : 'return')
-                      setError('')
-                    }}
-                  >
-                    Catat Pengembalian
                   </button>
                 </div>
               )}
@@ -3983,6 +4007,321 @@ function App() {
     )
   }
 
+  async function handleProfileNameSave(event) {
+    event.preventDefault()
+    setProfileNameError('')
+    setProfileNameMessage('')
+
+    const fullName = profileNameDraft.trim()
+    if (!fullName) {
+      setProfileNameError('Nama lengkap tidak boleh kosong.')
+      return
+    }
+    if (fullName.length > 100) {
+      setProfileNameError('Nama lengkap maksimal 100 karakter.')
+      return
+    }
+
+    setProfileNameSaving(true)
+    try {
+      const { data, error: updateError } = await supabase.rpc(
+        'update_my_profile',
+        {
+          p_full_name: fullName,
+          p_avatar_url: profile?.avatar_url || null,
+        }
+      )
+
+      if (updateError) throw updateError
+
+      setProfile((previous) => ({ ...previous, ...data }))
+      setProfileNameDraft(data.full_name || fullName)
+
+      const { error: metadataError } = await supabase.auth.updateUser({
+        data: { full_name: fullName },
+      })
+      if (metadataError) {
+        setProfileNameMessage('Nama profil tersimpan. Metadata akun belum tersinkron, tetapi profil tetap diperbarui.')
+      } else {
+        setProfileNameMessage('Nama lengkap berhasil diperbarui.')
+      }
+    } catch (err) {
+      setProfileNameError(`Gagal memperbarui nama: ${err.message}`)
+    } finally {
+      setProfileNameSaving(false)
+    }
+  }
+
+  async function handleAvatarUpload(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    setAvatarError('')
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp']
+    if (!allowedTypes.includes(file.type)) {
+      setAvatarError('Gunakan file JPG, PNG, atau WebP.')
+      return
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setAvatarError('Ukuran foto maksimal 2 MB.')
+      return
+    }
+    if (!user?.id) {
+      setAvatarError('Sesi pengguna tidak ditemukan. Silakan login ulang.')
+      return
+    }
+
+    setAvatarUploading(true)
+    try {
+      const extension = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
+      const filePath = `${user.id}/avatar-${Date.now()}.${extension}`
+      const { error: uploadError } = await supabase.storage
+        .from('profile-avatars')
+        .upload(filePath, file, {
+          cacheControl: '3600',
+          upsert: true,
+          contentType: file.type,
+        })
+      if (uploadError) throw uploadError
+
+      const { data: publicUrlData } = supabase.storage
+        .from('profile-avatars')
+        .getPublicUrl(filePath)
+
+      const avatarUrl = `${publicUrlData.publicUrl}?v=${Date.now()}`
+      const { data, error: profileUpdateError } = await supabase.rpc(
+        'update_my_profile',
+        {
+          p_full_name: profile?.full_name || null,
+          p_avatar_url: avatarUrl,
+        }
+      )
+
+      if (profileUpdateError) throw profileUpdateError
+      setProfile((previous) => ({ ...previous, ...data }))
+    } catch (err) {
+      setAvatarError(`Gagal mengganti foto profil: ${err.message}`)
+    } finally {
+      setAvatarUploading(false)
+    }
+  }
+
+  async function handleProfilePasswordChange(event) {
+    event.preventDefault()
+    setProfilePasswordError('')
+    setProfilePasswordMessage('')
+
+    if (profileNewPassword.length < 8) {
+      setProfilePasswordError('Password baru minimal 8 karakter.')
+      return
+    }
+
+    if (profileNewPassword !== profileConfirmPassword) {
+      setProfilePasswordError('Konfirmasi password tidak cocok.')
+      return
+    }
+
+    setProfilePasswordLoading(true)
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: profileNewPassword,
+      })
+      if (updateError) throw updateError
+
+      setProfileNewPassword('')
+      setProfileConfirmPassword('')
+      setProfilePasswordMessage('Password berhasil diperbarui.')
+    } catch (err) {
+      setProfilePasswordError(`Gagal memperbarui password: ${err.message}`)
+    } finally {
+      setProfilePasswordLoading(false)
+    }
+  }
+
+  function renderProfilePage() {
+    const displayName = profile?.full_name || user?.email || 'Pengguna'
+    const displayRole =
+      role === 'admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Viewer'
+    const createdAt = user?.created_at ? formatDate(user.created_at) : '-'
+    const avatarStyle = {
+      width: 88,
+      height: 88,
+      borderRadius: '50%',
+      display: 'grid',
+      placeItems: 'center',
+      objectFit: 'cover',
+      background: '#fff1f1',
+      color: '#b4232f',
+      fontSize: 30,
+      fontWeight: 700,
+      flexShrink: 0,
+      border: '3px solid #ffffff',
+      boxShadow: '0 2px 10px rgba(16,24,40,0.12)',
+    }
+
+    return (
+      <section style={{ display: 'grid', gap: 20, maxWidth: 920 }}>
+        <div className="page-section-header">
+          <div>
+            <h2>Profil Saya</h2>
+            <p>Kelola informasi pribadi dan pengaturan keamanan akun APG StockTrack.</p>
+          </div>
+        </div>
+
+        <section className="product-modal" style={{ padding: 24, display: 'grid', gap: 22 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
+            {profile?.avatar_url ? (
+              <img src={profile.avatar_url} alt="Foto profil" style={avatarStyle} />
+            ) : (
+              <div aria-label="Inisial foto profil" style={avatarStyle}>
+                {String(displayName).trim().charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div style={{ display: 'grid', gap: 7 }}>
+              <h2 style={{ margin: 0 }}>{displayName}</h2>
+              <p style={{ margin: 0, color: '#667085' }}>{displayRole}</p>
+              <label
+                className="secondary-button"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 'fit-content',
+                  cursor: avatarUploading ? 'wait' : 'pointer',
+                  opacity: avatarUploading ? 0.65 : 1,
+                }}
+              >
+                {avatarUploading ? 'Mengunggah foto...' : 'Ganti Foto Profil'}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAvatarUpload}
+                  disabled={avatarUploading}
+                  style={{
+                    position: 'absolute',
+                    width: 1,
+                    height: 1,
+                    padding: 0,
+                    margin: -1,
+                    overflow: 'hidden',
+                    clip: 'rect(0, 0, 0, 0)',
+                    whiteSpace: 'nowrap',
+                    border: 0,
+                  }}
+                />
+              </label>
+              <small style={{ color: '#667085' }}>JPG, PNG, atau WebP · Maksimal 2 MB</small>
+              {avatarError && <div className="error-message" role="alert">{avatarError}</div>}
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+            <div className="detail-info">
+              <span>Email</span>
+              <strong style={{ overflowWrap: 'anywhere' }}>{user?.email || '-'}</strong>
+            </div>
+            <div className="detail-info">
+              <span>Role Akun</span>
+              <strong>{displayRole}</strong>
+            </div>
+            <div className="detail-info">
+              <span>Bergabung Sejak</span>
+              <strong>{createdAt}</strong>
+            </div>
+          </div>
+
+          <div style={{ borderTop: '1px solid #eaecf0', paddingTop: 20 }}>
+            <h3 style={{ margin: '0 0 6px' }}>Informasi Pribadi</h3>
+            <p style={{ margin: '0 0 16px', color: '#667085' }}>
+              Nama lengkap dapat diubah kapan saja.
+            </p>
+            {profileNameError && <div className="error-message" role="alert">{profileNameError}</div>}
+            {profileNameMessage && <div className="success-message" role="status">{profileNameMessage}</div>}
+            <form onSubmit={handleProfileNameSave} style={{ display: 'grid', gap: 12, maxWidth: 520 }}>
+              <label className="auth-field auth-field-compact">
+                Nama Lengkap
+                <input
+                  type="text"
+                  value={profileNameDraft}
+                  onChange={(event) => setProfileNameDraft(event.target.value)}
+                  placeholder="Masukkan nama lengkap"
+                  maxLength={100}
+                  autoComplete="name"
+                  required
+                />
+              </label>
+              <div>
+                <button type="submit" className="primary-button" disabled={profileNameSaving}>
+                  {profileNameSaving ? 'Menyimpan...' : 'Simpan Nama'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section
+          id="profile-security-section"
+          className="product-modal"
+          style={{ padding: 24, display: 'grid', gap: 16 }}
+        >
+          <div>
+            <h2 style={{ margin: 0 }}>Keamanan Akun</h2>
+            <p style={{ margin: '6px 0 0', color: '#667085' }}>
+              Perbarui password untuk menjaga keamanan akun kamu.
+            </p>
+          </div>
+
+          {profilePasswordError && (
+            <div className="error-message" role="alert">{profilePasswordError}</div>
+          )}
+          {profilePasswordMessage && (
+            <div className="success-message" role="status">{profilePasswordMessage}</div>
+          )}
+
+          <form
+            onSubmit={handleProfilePasswordChange}
+            style={{ display: 'grid', gap: 14, maxWidth: 520 }}
+          >
+            <label className="auth-field auth-field-compact">
+              Password Baru
+              <input
+                type="password"
+                value={profileNewPassword}
+                onChange={(event) => setProfileNewPassword(event.target.value)}
+                placeholder="Minimal 8 karakter"
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+            </label>
+            <label className="auth-field auth-field-compact">
+              Konfirmasi Password Baru
+              <input
+                type="password"
+                value={profileConfirmPassword}
+                onChange={(event) => setProfileConfirmPassword(event.target.value)}
+                placeholder="Ulangi password baru"
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+            </label>
+            <div>
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={profilePasswordLoading}
+              >
+                {profilePasswordLoading ? 'Menyimpan...' : 'Perbarui Password'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </section>
+    )
+  }
+
   const pageRenderers = {
     Dashboard: renderDashboard,
     'Data Barang': renderProductPage,
@@ -3992,6 +4331,7 @@ function App() {
     'Riwayat Aktivitas': renderActivityHistoryPage,
     Laporan: renderReportPage,
     'Persetujuan Akun': renderAccountApprovalPage,
+    Profil: renderProfilePage,
   }
   const pageTitle =
     activePage === 'Riwayat Event' ? 'Daftar Event' : activePage
@@ -4251,40 +4591,207 @@ function App() {
             ))}
           </nav>
 
-          <div className="sidebar-recent">
-            <p>Aktivitas Terbaru</p>
-            {rentalEvents.slice(0, 8).map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                onClick={() => openRentalManageDialog(item)}
-              >
-                {item.event_name}
-              </button>
-            ))}
-            {rentalEvents.length === 0 && (
-              <>
-                <button type="button">Belum ada aktivitas</button>
-                <button type="button">Tambahkan event baru</button>
-              </>
-            )}
-          </div>
         </div>
 
-        <div className="sidebar-account">
-          <div className="sidebar-account-name">
-            {profile?.full_name || user?.email || 'Pengguna'}
-          </div>
-          <div className="sidebar-account-role">
-            {role === 'admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Viewer'}
-          </div>
+        <div
+          className="sidebar-account"
+          style={{ position: 'relative', padding: 0, border: 0, background: 'transparent' }}
+        >
+          {showAccountMenu && (
+            <div
+              role="menu"
+              aria-label="Menu akun"
+              style={{
+                position: 'fixed',
+                left: 16,
+                bottom: 82,
+                width: 'min(320px, calc(100vw - 32px))',
+                padding: 10,
+                border: '1px solid #e5e7eb',
+                borderRadius: 16,
+                background: '#ffffff',
+                boxShadow: '0 12px 32px rgba(16, 24, 40, 0.18)',
+                zIndex: 100,
+                color: '#1f2937',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '10px 9px 13px' }}>
+                {profile?.avatar_url ? (
+                  <img
+                    src={profile.avatar_url}
+                    alt=""
+                    style={{ width: 38, height: 38, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: '50%',
+                      display: 'grid',
+                      placeItems: 'center',
+                      flexShrink: 0,
+                      background: '#fce7e7',
+                      color: '#a61b29',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {String(profile?.full_name || user?.email || 'P').trim().charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span style={{ minWidth: 0, display: 'grid', gap: 3 }}>
+                  <strong style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {profile?.full_name || 'Pengguna'}
+                  </strong>
+                  <span style={{ fontSize: 11, color: '#667085', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {user?.email || (role === 'admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Viewer')}
+                  </span>
+                </span>
+              </div>
+
+              <div style={{ height: 1, background: '#e5e7eb', margin: '2px 4px 7px' }} />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowAccountMenu(false)
+                  changePage('Profil')
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 11,
+                  width: '100%',
+                  padding: '11px 10px',
+                  border: 0,
+                  borderRadius: 9,
+                  background: activePage === 'Profil' ? '#f3f4f6' : 'transparent',
+                  color: '#273244',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 19, fontSize: 16 }}>♙</span>
+                Profil
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowAccountMenu(false)
+                  changePage('Profil')
+                  window.setTimeout(() => {
+                    document.getElementById('profile-security-section')?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    })
+                  }, 0)
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 11,
+                  width: '100%',
+                  padding: '11px 10px',
+                  border: 0,
+                  borderRadius: 9,
+                  background: 'transparent',
+                  color: '#273244',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 19, fontSize: 16 }}>⚙</span>
+                Keamanan Akun
+              </button>
+
+              <div style={{ height: 1, background: '#e5e7eb', margin: '7px 4px' }} />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={handleLogout}
+                disabled={authSaving}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 11,
+                  width: '100%',
+                  padding: '11px 10px',
+                  border: 0,
+                  borderRadius: 9,
+                  background: 'transparent',
+                  color: '#b4232f',
+                  textAlign: 'left',
+                  cursor: authSaving ? 'not-allowed' : 'pointer',
+                  fontSize: 13,
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 19, fontSize: 16 }}>↪</span>
+                {authSaving ? 'Memproses...' : 'Keluar'}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
-            className="logout-button"
-            onClick={handleLogout}
-            disabled={authSaving}
+            onClick={() => setShowAccountMenu((visible) => !visible)}
+            aria-label="Buka menu akun"
+            aria-expanded={showAccountMenu}
+            aria-haspopup="menu"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              width: '100%',
+              padding: '10px 9px',
+              border: showAccountMenu ? '1px solid #e5e7eb' : '1px solid transparent',
+              borderRadius: 12,
+              background: showAccountMenu ? '#f8fafc' : 'transparent',
+              color: 'inherit',
+              textAlign: 'left',
+              cursor: 'pointer',
+            }}
           >
-            Keluar
+            {profile?.avatar_url ? (
+              <img
+                src={profile.avatar_url}
+                alt=""
+                style={{ width: 34, height: 34, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: '50%',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                  background: '#fce7e7',
+                  color: '#a61b29',
+                  fontSize: 12,
+                  fontWeight: 700,
+                }}
+              >
+                {String(profile?.full_name || user?.email || 'P').trim().charAt(0).toUpperCase()}
+              </span>
+            )}
+            <span style={{ minWidth: 0, flex: 1, display: 'grid', gap: 3 }}>
+              <strong className="sidebar-account-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {profile?.full_name || user?.email || 'Pengguna'}
+              </strong>
+              <small className="sidebar-account-role">
+                {role === 'admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Viewer'}
+              </small>
+            </span>
+            <span aria-hidden="true" style={{ color: '#98a2b3', fontSize: 18 }}>›</span>
           </button>
         </div>
 
@@ -4503,16 +5010,6 @@ function App() {
             </div>
 
             <div className="modal-actions">
-              {isAdmin && selectedHistoryTransaction.status === 'posted' && (
-                <button
-                  type="button"
-                  className="danger-button"
-                  onClick={() => handleCancelTransaction(selectedHistoryTransaction)}
-                  disabled={saving}
-                >
-                  {saving ? 'Memproses...' : 'Batalkan Transaksi'}
-                </button>
-              )}
               <button
                 type="button"
                 className="secondary-button"
